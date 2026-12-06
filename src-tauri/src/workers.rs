@@ -215,7 +215,7 @@ impl Ctx {
     async fn refetch(&self, job: &Job) -> Result<(), Failure> {
         let Some(id) = job.item_id else { return Ok(()) };
         let Some(client) = self.discord.client() else {
-            return Err(Failure::Retry { error: "Discord bot not connected".into(), after_ms: Some(5 * 60 * 1000) });
+            return Err(Failure::Wait { error: "Discord bot not connected".into(), after_ms: 60 * 1000 });
         };
         meme_discord::backup::refetch_item(&self.lib, &client, id).await?;
         self.notify.notify_waiters();
@@ -225,7 +225,7 @@ impl Ctx {
     async fn upload(&self, job: &Job) -> Result<(), Failure> {
         let Some(id) = job.item_id else { return Ok(()) };
         let Some(client) = self.discord.client() else {
-            return Err(Failure::Retry { error: "Discord bot not connected".into(), after_ms: Some(5 * 60 * 1000) });
+            return Err(Failure::Wait { error: "Discord bot not connected".into(), after_ms: 60 * 1000 });
         };
         let limit = self.discord.upload_limit.load(std::sync::atomic::Ordering::Relaxed);
         let limit = if limit > 0 { limit } else { meme_discord::client::upload_limit(None) };

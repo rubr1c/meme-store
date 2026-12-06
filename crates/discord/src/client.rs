@@ -115,6 +115,46 @@ pub struct Message {
     pub attachments: Vec<Attachment>,
     #[serde(default)]
     pub embeds: Vec<Embed>,
+    #[serde(default)]
+    pub author: Option<User>,
+}
+
+/// How long an upload may go without sending any bytes before it counts as failed.
+pub const UPLOAD_STALL: Duration = Duration::from_secs(60);
+
+/// Tracks when an upload body last handed bytes to the connection.
+struct Progress {
+    start: std::time::Instant,
+    last_ms: std::sync::atomic::AtomicU64,
+    done: std::sync::atomic::AtomicBool,
+}
+
+impl Progress {
+    fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            start: std::time::Instant::now(),
+            last_ms: Default::default(),
+            done: Default::default(),
+        })
+    }
+    fn tick(&self) {
+        self.last_ms.store(self.start.elapsed().as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+    /// Resolves once the body has sent nothing for `limit` (never, once it is fully sent).
+    async fn stalled(&self, limit: Duration) {
+        use std::sync::atomic::Ordering::Relaxed;
+        loop {
+            tokio::time::sleep(Duration::from_secs(2).min(limit)).await;
+            if self.done.load(Relaxed) {
+                // Body is out; waiting for Discord's answer is covered by the read timeout.
+                return std::future::pending().await;
+            }
+            let idle = self.start.elapsed().as_millis() as u64 - self.last_ms.load(Relaxed);
+            if idle >= limit.as_millis() as u64 {
+                return;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -200,20 +240,7 @@ impl Client {
                 tokio::time::sleep(Duration::from_millis(wait_ms as u64)).await;
                 continue;
             }
-            if !status.is_success() {
-                let body = resp.text().await.unwrap_or_default();
-                return Err(match status {
-                    StatusCode::UNAUTHORIZED => ApiError::Unauthorized,
-                    StatusCode::FORBIDDEN => ApiError::Forbidden(path.to_string()),
-                    StatusCode::NOT_FOUND => ApiError::NotFound,
-                    StatusCode::PAYLOAD_TOO_LARGE => ApiError::TooLarge,
-                    s => ApiError::Http { status: s.as_u16(), body: body.chars().take(300).collect() },
-                });
-            }
-            let bytes = resp.bytes().await.map_err(|e| ApiError::Network(e.to_string()))?;
-            // 204 No Content (e.g. deletes) parses as `null`, which fits `()`.
-            let body: &[u8] = if bytes.is_empty() { b"null" } else { &bytes };
-            let value = serde_json::from_slice::<T>(body).map_err(|e| ApiError::Network(format!("bad response: {e}")))?;
+            let value = read_body::<T>(resp, path).await?;
             if remaining == Some(0.0) {
                 if let Some(r) = reset_after {
                     tokio::time::sleep(Duration::from_millis((r * 1000.0) as u64)).await;
@@ -264,19 +291,95 @@ impl Client {
         self.send(Method::DELETE, &format!("/channels/{channel_id}/messages/{message_id}"), |r| r).await
     }
 
-    /// Upload one file as a new message in `channel_id`.
-    pub async fn upload(&self, channel_id: &str, path: &Path, filename: &str) -> Result<Message, ApiError> {
-        let bytes = tokio::fs::read(path).await.map_err(|e| ApiError::Network(e.to_string()))?;
-        let payload = serde_json::json!({ "attachments": [{ "id": 0, "filename": filename }] }).to_string();
-        let filename = filename.to_string();
-        self.send(Method::POST, &format!("/channels/{channel_id}/messages"), move |r| {
-            let part = reqwest::multipart::Part::bytes(bytes.clone()).file_name(filename.clone());
-            let form = reqwest::multipart::Form::new().text("payload_json", payload.clone()).part("files[0]", part);
-            // Uploads on a slow connection need far longer than API calls.
-            r.multipart(form).timeout(Duration::from_secs(60 * 60))
-        })
-        .await
+    /// Upload one file as a new message in `channel_id`. One attempt: the caller's job queue
+    /// retries.
+    ///
+    /// `nonce` makes a quick retry safe: with `enforce_nonce`, Discord answers a repeat of the
+    /// same nonce from the same bot (within a few minutes) with the message it already made,
+    /// instead of posting the file again. A connection that sends nothing for
+    /// [`UPLOAD_STALL`] is abandoned instead of hanging until the hour-long timeout.
+    pub async fn upload(&self, channel_id: &str, path: &Path, filename: &str, content: &str, nonce: &str) -> Result<Message, ApiError> {
+        self.upload_with_stall(channel_id, path, filename, content, nonce, UPLOAD_STALL).await
     }
+
+    pub async fn upload_with_stall(
+        &self,
+        channel_id: &str,
+        path: &Path,
+        filename: &str,
+        content: &str,
+        nonce: &str,
+        stall: Duration,
+    ) -> Result<Message, ApiError> {
+        let bytes = bytes::Bytes::from(tokio::fs::read(path).await.map_err(|e| ApiError::Network(e.to_string()))?);
+        let len = bytes.len() as u64;
+        let payload = serde_json::json!({
+            "content": content,
+            "nonce": nonce,
+            "enforce_nonce": true,
+            "attachments": [{ "id": 0, "filename": filename }],
+        })
+        .to_string();
+
+        // Feed the file in 64 KB chunks; each chunk pulled means the previous one went out.
+        let progress = Progress::new();
+        let p = progress.clone();
+        const CHUNK: usize = 64 * 1024;
+        let chunks: Vec<bytes::Bytes> = (0..bytes.len()).step_by(CHUNK).map(|i| bytes.slice(i..(i + CHUNK).min(bytes.len()))).collect();
+        let total = chunks.len();
+        let stream = futures_util::stream::iter(chunks.into_iter().enumerate().map(move |(i, c)| {
+            p.tick();
+            if i + 1 == total {
+                p.done.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok::<_, std::io::Error>(c)
+        }));
+        if total == 0 {
+            progress.done.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let part = reqwest::multipart::Part::stream_with_length(reqwest::Body::wrap_stream(stream), len).file_name(filename.to_string());
+        let form = reqwest::multipart::Form::new().text("payload_json", payload).part("files[0]", part);
+
+        let path = format!("/channels/{channel_id}/messages");
+        let req = self
+            .http
+            .post(format!("{}{}", self.base, path))
+            .header(header::AUTHORIZATION, format!("Bot {}", self.token))
+            // Uploads on a slow connection need far longer than API calls.
+            .timeout(Duration::from_secs(60 * 60))
+            .multipart(form);
+        progress.tick();
+        let resp = tokio::select! {
+            r = req.send() => r.map_err(|e| ApiError::Network(e.to_string()))?,
+            _ = progress.stalled(stall) => {
+                return Err(ApiError::Network(format!("upload stalled: nothing sent for {} s", stall.as_secs())));
+            }
+        };
+        if resp.status() == StatusCode::TOO_MANY_REQUESTS {
+            let body: Option<RateLimitBody> = resp.json().await.ok();
+            return Err(ApiError::RateLimited(body.map(|b| (b.retry_after * 1000.0) as i64).unwrap_or(1000).max(50)));
+        }
+        read_body(resp, &path).await
+    }
+}
+
+/// Turn a non-429 response into a value or the matching error.
+async fn read_body<T: DeserializeOwned>(resp: reqwest::Response, path: &str) -> Result<T, ApiError> {
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(match status {
+            StatusCode::UNAUTHORIZED => ApiError::Unauthorized,
+            StatusCode::FORBIDDEN => ApiError::Forbidden(path.to_string()),
+            StatusCode::NOT_FOUND => ApiError::NotFound,
+            StatusCode::PAYLOAD_TOO_LARGE => ApiError::TooLarge,
+            s => ApiError::Http { status: s.as_u16(), body: body.chars().take(300).collect() },
+        });
+    }
+    let bytes = resp.bytes().await.map_err(|e| ApiError::Network(e.to_string()))?;
+    // 204 No Content (e.g. deletes) parses as `null`, which fits `()`.
+    let body: &[u8] = if bytes.is_empty() { b"null" } else { &bytes };
+    serde_json::from_slice::<T>(body).map_err(|e| ApiError::Network(format!("bad response: {e}")))
 }
 
 fn header_f64(resp: &reqwest::Response, name: &str) -> Option<f64> {
@@ -312,6 +415,21 @@ pub fn upload_limit(premium_tier: Option<u8>) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stall_watchdog_fires_only_while_sending() {
+        let p = Progress::new();
+        p.tick();
+        let t = std::time::Instant::now();
+        p.stalled(Duration::from_millis(300)).await;
+        assert!(t.elapsed() >= Duration::from_millis(300));
+
+        // Once the body is fully sent it never fires.
+        let p = Progress::new();
+        p.done.store(true, std::sync::atomic::Ordering::Relaxed);
+        let r = tokio::time::timeout(Duration::from_millis(400), p.stalled(Duration::from_millis(50))).await;
+        assert!(r.is_err());
+    }
 
     #[test]
     fn parses_expiry_and_snowflake() {

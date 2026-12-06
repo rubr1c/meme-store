@@ -14,6 +14,7 @@ tracing.workspace = true
 rusqlite.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart", "stream"] }
 futures-util = "0.3"
+bytes = "1"
 flate2 = "1"
 
 [dev-dependencies]

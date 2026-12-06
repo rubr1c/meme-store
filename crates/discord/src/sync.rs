@@ -543,8 +543,80 @@ pub async fn upload_item(lib: &Library, client: &Client, item_id: i64, limit_byt
     } else {
         item.summary.source_name.clone()
     };
-    let msg = client.upload(&vault, std::path::Path::new(&path), &name).await.map_err(api_failure)?;
+    let tag = upload_tag(item_id, item.hash.as_deref());
+
+    // A flaky connection can lose Discord's answer after the file already landed. Look for
+    // that copy first so a retry never posts the meme twice.
+    if let Some(msg) = find_uploaded(client, &vault, &tag, &name, item.size).await? {
+        let a = matching_attachment(&msg, &tag, &name, item.size).ok_or_else(|| retry("Discord returned no attachment"))?;
+        return record_upload(lib, item_id, &guild, &msg, a);
+    }
+
+    let content = format!("-# {tag}");
+    let msg = client.upload(&vault, std::path::Path::new(&path), &name, &content, &nonce_for(&tag)).await.map_err(api_failure)?;
     let a = msg.attachments.first().ok_or_else(|| retry("Discord returned no attachment"))?;
+    record_upload(lib, item_id, &guild, &msg, a)
+}
+
+/// Marker put in the vault message (as small grey text) so the app can recognise its own
+/// upload of this meme later, e.g. `ms:1f3a…`.
+fn upload_tag(item_id: i64, hash: Option<&str>) -> String {
+    match hash {
+        Some(h) if h.len() >= 16 => format!("ms:{}", &h[..16]),
+        _ => format!("ms:item{item_id}"),
+    }
+}
+
+/// Discord nonces are at most 25 characters.
+fn nonce_for(tag: &str) -> String {
+    tag.replace(':', "").chars().take(25).collect()
+}
+
+/// Discord tidies file names (spaces and odd characters become `_`); compare them that way.
+fn same_file_name(a: &str, b: &str) -> bool {
+    let norm = |s: &str| -> String {
+        s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c.to_ascii_lowercase() } else { '_' }).collect()
+    };
+    norm(a) == norm(b)
+}
+
+fn matching_attachment<'m>(msg: &'m Message, tag: &str, name: &str, size: i64) -> Option<&'m crate::client::Attachment> {
+    if msg.content.contains(tag) {
+        return msg.attachments.first();
+    }
+    msg.attachments.iter().find(|a| a.size == size && same_file_name(&a.filename, name))
+}
+
+/// An earlier upload of this meme among the vault's latest messages: tagged with `tag`, or
+/// (for uploads from before tags) the same file name and size. If a lost answer led to
+/// several copies, the oldest is kept and the bot's extra copies are deleted.
+async fn find_uploaded(client: &Client, vault: &str, tag: &str, name: &str, size: i64) -> Result<Option<Message>, Failure> {
+    let recent = match client.messages(vault, Page::Latest).await {
+        Ok(m) => m,
+        Err(e) if e.is_transient() => return Err(api_failure(e)),
+        // Can't read the vault (permissions): fall back to just uploading.
+        Err(e) => {
+            tracing::warn!("can't check the vault for earlier uploads: {e}");
+            return Ok(None);
+        }
+    };
+    // Newest first; the last match is the oldest copy.
+    let mut found: Vec<Message> = recent.into_iter().filter(|m| matching_attachment(m, tag, name, size).is_some()).collect();
+    let Some(keep) = found.pop() else { return Ok(None) };
+    if !found.is_empty() {
+        if let Ok(me) = client.me().await {
+            for dup in found.iter().filter(|m| m.author.as_ref().is_some_and(|a| a.id == me.id)) {
+                match client.delete_message(vault, &dup.id).await {
+                    Ok(()) => tracing::info!("deleted duplicate upload {} of {name}", dup.id),
+                    Err(e) => tracing::warn!("couldn't delete duplicate upload {}: {e}", dup.id),
+                }
+            }
+        }
+    }
+    Ok(Some(keep))
+}
+
+fn record_upload(lib: &Library, item_id: i64, guild: &str, msg: &Message, a: &crate::client::Attachment) -> Result<(), Failure> {
     lib.conn()
         .execute(
             "INSERT OR IGNORE INTO discord_refs(item_id, guild_id, channel_id, message_id, attachment_id, filename, size, cdn_url, url_expires_at, origin, posted_at)

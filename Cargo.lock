@@ -2255,6 +2255,7 @@ name = "meme-discord"
 version = "0.1.3"
 dependencies = [
  "anyhow",
+ "bytes",
  "flate2",
  "futures-util",
  "meme-core",

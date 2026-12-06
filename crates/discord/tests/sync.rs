@@ -250,8 +250,20 @@ async fn uploads_to_vault_and_refreshes_links_for_copying() {
     assert_eq!(sync::queue_uploads(&lib).unwrap(), 1);
     assert_eq!(sync::queue_uploads(&lib).unwrap(), 0);
 
+    // Nothing in the vault yet.
+    Mock::given(method("GET"))
+        .and(path("/channels/vault/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    // The upload carries a nonce Discord enforces, so a quick retry can't post twice.
     Mock::given(method("POST"))
         .and(path("/channels/vault/messages"))
+        .and(|req: &wiremock::Request| {
+            // The body holds the binary file, so match bytes rather than text.
+            let has = |needle: &[u8]| req.body.windows(needle.len()).any(|w| w == needle);
+            has(b"\"enforce_nonce\":true") && has(b"\"nonce\":\"ms") && has(b"-# ms:")
+        })
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "id": "900", "channel_id": "vault", "content": "", "timestamp": "2024-01-01T00:00:00Z",
             "attachments": [{ "id": "a900", "filename": "local.gif", "size": GIF.len(),
@@ -355,4 +367,104 @@ async fn backup_restore_round_trip_and_refetch_files() {
     assert!(lib2.items_missing_files().unwrap().is_empty());
     let path = lib2.get_item(id).unwrap().summary.media_path.unwrap();
     assert_eq!(std::fs::read(path).unwrap(), GIF);
+}
+
+/// The connection dropped after Discord got the file, so the app never saw the answer and
+/// retried. The retry must adopt the copy already in the vault instead of posting again; when
+/// a lost answer already led to two copies, the bot's newer one is deleted.
+#[tokio::test]
+async fn upload_retry_reuses_a_copy_that_already_landed() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let (dir, lib) = lib();
+    sync::save_settings(
+        &lib,
+        &DiscordSettings { guild_id: Some("g1".into()), vault_channel_id: Some("vault".into()), auto_upload: true, ..Default::default() },
+    )
+    .unwrap();
+    let f = dir.path().join("clip video.gif");
+    std::fs::write(&f, GIF).unwrap();
+    let item = lib.add_file(&f, &Default::default()).unwrap().item_id;
+
+    let landed = |id: &str, author: &str| {
+        json!({
+            "id": id, "channel_id": "vault", "content": "", "timestamp": "2024-01-01T00:00:00Z",
+            "author": { "id": author, "username": "bot", "bot": true },
+            // Discord turned the space into an underscore.
+            "attachments": [{ "id": format!("a{id}"), "filename": "clip_video.gif", "size": GIF.len(),
+                               "url": format!("https://cdn.discordapp.com/attachments/vault/a{id}/clip_video.gif?ex=1&is=0&hm=z") }],
+            "embeds": []
+        })
+    };
+    // Newest first: two copies by the bot, plus someone else's unrelated post.
+    Mock::given(method("GET"))
+        .and(path("/channels/vault/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            landed("952", "bot1"),
+            msg(&base, "951", "other.png", 10, "1"),
+            landed("950", "bot1"),
+        ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/users/@me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "bot1", "username": "bot", "bot": true })))
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/channels/vault/messages/952"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/channels/vault/messages"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let client = Client::with_base("token", &base).unwrap();
+    sync::upload_item(&lib, &client, item, 20 * 1024 * 1024).await.unwrap();
+
+    let (message, origin): (String, String) = lib
+        .conn()
+        .query_row("SELECT message_id, origin FROM discord_refs WHERE item_id = ?1", [item], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(message, "950", "keeps the oldest copy");
+    assert_eq!(origin, "uploaded");
+}
+
+/// A tagged upload is recognised by its tag even if the name differs.
+#[tokio::test]
+async fn upload_retry_finds_tagged_copy() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let (dir, lib) = lib();
+    sync::save_settings(
+        &lib,
+        &DiscordSettings { guild_id: Some("g1".into()), vault_channel_id: Some("vault".into()), auto_upload: true, ..Default::default() },
+    )
+    .unwrap();
+    let f = dir.path().join("a.gif");
+    std::fs::write(&f, GIF2).unwrap();
+    let item = lib.add_file(&f, &Default::default()).unwrap().item_id;
+    let hash = lib.get_item(item).unwrap().hash.unwrap();
+
+    Mock::given(method("GET"))
+        .and(path("/channels/vault/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+            "id": "960", "channel_id": "vault", "content": format!("-# ms:{}", &hash[..16]), "timestamp": "2024-01-01T00:00:00Z",
+            "attachments": [{ "id": "a960", "filename": "renamed.gif", "size": 1,
+                               "url": "https://cdn.discordapp.com/attachments/vault/a960/renamed.gif?ex=1&is=0&hm=z" }],
+            "embeds": []
+        }])))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST")).and(path("/channels/vault/messages")).respond_with(ResponseTemplate::new(500)).expect(0).mount(&server).await;
+
+    let client = Client::with_base("token", &base).unwrap();
+    sync::upload_item(&lib, &client, item, 20 * 1024 * 1024).await.unwrap();
+    let message: String = lib.conn().query_row("SELECT message_id FROM discord_refs WHERE item_id = ?1", [item], |r| r.get(0)).unwrap();
+    assert_eq!(message, "960");
 }

@@ -50,6 +50,7 @@ A Windows desktop app (Rust + Tauri 2, Svelte 5 UI) for the user's meme collecti
 - Signed CDN links expire (`ex` hex param). `POST /attachments/refresh-urls` refreshes them. A 404 on an embed whose signature is still valid means the file is gone.
 - No overall HTTP timeout on downloads/uploads, only a 60 s stall timeout. API calls have 120 s.
 - Some TikTok/phone videos tag their colour space as "reserved". ffmpeg frame grabs fall back to an `h264_metadata` / `hevc_metadata` bitstream filter.
+- **Uploads must never post twice.** A dropped connection can lose Discord's answer after the file was stored. So every vault upload carries a `-# ms:<hash16>` tag and a `nonce` with `enforce_nonce`. Before posting, `find_uploaded` scans the latest vault messages for the tag (or the same name and size), adopts the oldest copy and deletes extra bot copies. Uploads use a progress watchdog (`UPLOAD_STALL`), because reqwest's read timeout doesn't cover sending the body. "Not connected" is `Failure::Wait`, which uses no attempts, and `sync_loop` reconnects every 30 s.
 - The bot needs **Message Content Intent**. The user's server is "edit". Its vault channel is `#vault`.
 
 ## Ideas not built yet

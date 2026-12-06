@@ -116,6 +116,9 @@ pub enum Failure {
     Retry { error: String, after_ms: Option<i64> },
     /// Retry soon without counting the attempt (e.g. an expired Discord URL was refreshed).
     RetryFree { error: String },
+    /// Try again after `after_ms` without counting the attempt: the job never ran (e.g. the
+    /// app is offline), so waiting must not use up its retries.
+    Wait { error: String, after_ms: i64 },
     /// Give up now.
     Permanent { error: String },
 }
@@ -134,6 +137,13 @@ pub fn fail(conn: &Connection, job: &Job, failure: Failure, max_attempts: i64) -
                 "UPDATE jobs SET status = 'queued', attempts = MAX(attempts - 1, 0), last_error = ?2,
                  next_run_at = ?3, updated_at = ?3 WHERE id = ?1",
                 params![job.id, error, now],
+            )?;
+        }
+        Failure::Wait { error, after_ms } => {
+            conn.execute(
+                "UPDATE jobs SET status = 'queued', attempts = MAX(attempts - 1, 0), last_error = ?2,
+                 next_run_at = ?3, updated_at = ?4 WHERE id = ?1",
+                params![job.id, error, now + after_ms, now],
             )?;
         }
         Failure::Retry { error, after_ms } => {
@@ -256,6 +266,21 @@ mod tests {
         assert_eq!(job.attempts, 1);
         complete(&conn, job.id).unwrap();
         assert!(stats(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn waiting_while_offline_uses_no_attempts() {
+        let conn = db::open_in_memory().unwrap();
+        enqueue(&conn, UPLOAD, None, serde_json::Value::Null).unwrap();
+        for _ in 0..20 {
+            let job = claim(&conn, UPLOAD).unwrap().expect("job due");
+            assert_eq!(job.attempts, 1, "waiting never counts as a try");
+            fail(&conn, &job, Failure::Wait { error: "offline".into(), after_ms: 0 }, 3).unwrap();
+        }
+        let job = claim(&conn, UPLOAD).unwrap().unwrap();
+        fail(&conn, &job, Failure::Wait { error: "offline".into(), after_ms: 60_000 }, 3).unwrap();
+        assert!(claim(&conn, UPLOAD).unwrap().is_none(), "waits before the next try");
+        assert!(stats(&conn).unwrap().iter().all(|s| s.failed == 0));
     }
 
     #[test]

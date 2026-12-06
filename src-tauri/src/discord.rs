@@ -15,6 +15,8 @@ use tokio::sync::Notify;
 const KEYRING_SERVICE: &str = "meme-store";
 const KEYRING_USER: &str = "discord-bot-token";
 const POLL_EVERY: Duration = Duration::from_secs(120);
+/// While a saved token can't connect (offline), try again this often.
+const RECONNECT_EVERY: Duration = Duration::from_secs(30);
 
 /// Bot permissions: View Channel, Send Messages, Attach Files, Read Message History.
 const INVITE_PERMISSIONS: u64 = 1024 | 2048 | 32768 | 65536;
@@ -95,6 +97,24 @@ fn set_status(app: &AppHandle, discord: &DiscordState, f: impl FnOnce(&mut SyncS
 
 async fn sync_loop(app: AppHandle, discord: Arc<DiscordState>, lib: Arc<meme_core::Library>, jobs: Arc<Notify>) {
     loop {
+        // Not connected but a token is saved (e.g. the internet was down at startup):
+        // keep trying, so uploads and sync resume by themselves once it's back.
+        let mut wait = POLL_EVERY;
+        if discord.client().is_none() {
+            if let Some(token) = load_token() {
+                match connect(&discord, &lib, &token).await {
+                    Ok(_) => {
+                        tracing::info!("Discord reconnected");
+                        set_status(&app, &discord, |s| s.last_error = None);
+                        jobs.notify_waiters();
+                    }
+                    Err(e) => {
+                        set_status(&app, &discord, |s| s.last_error = Some(format!("not connected: {e}")));
+                        wait = RECONNECT_EVERY;
+                    }
+                }
+            }
+        }
         if let Some(client) = discord.client() {
             run_sync(&app, &discord, &lib, &jobs, &client).await;
             if backup::due(&lib).unwrap_or(false) {
@@ -108,7 +128,7 @@ async fn sync_loop(app: AppHandle, discord: Arc<DiscordState>, lib: Arc<meme_cor
         }
         tokio::select! {
             _ = discord.wake.notified() => {}
-            _ = tokio::time::sleep(POLL_EVERY) => {}
+            _ = tokio::time::sleep(wait) => {}
         }
     }
 }

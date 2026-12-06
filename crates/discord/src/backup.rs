@@ -143,7 +143,7 @@ async fn backup_inner(lib: &Library, client: &Client, limit_bytes: i64) -> Resul
             bail!("backup is {:.1} MB, over this server's {} MB upload limit", size as f64 / 1048576.0, limit_bytes / 1048576);
         }
         let name = format!("{PREFIX}{}.db.gz", stamp(now));
-        let msg = client.upload(&vault, &gz, &name).await?;
+        let msg = client.upload(&vault, &gz, &name, "", &format!("bk{now}")).await?;
         Ok((msg.id, size))
     }
     .await;
