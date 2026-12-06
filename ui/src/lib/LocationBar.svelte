@@ -32,15 +32,27 @@
     {/if}
     <span class="faint count">{store.total.toLocaleString()}</span>
   </div>
-  {#if n > 0}
+  {#if store.picking && n === 0}
+    <div class="sel">
+      <span class="muted">Click memes to tick them · Shift+click ticks everything in between</span>
+      <button class="ghost" onclick={() => store.clearSelection()} title="Leave select mode (Esc)">Done</button>
+    </div>
+  {:else if n > 0}
     <div class="sel">
       <span>{n} selected</span>
+      {#if n === 1 && !store.picking}
+        <button class="ghost" onclick={() => store.startPicking()} title="Pick more memes with plain clicks, gaps allowed (or Ctrl+click)"><Icon name="check" size={13} />Select more</button>
+      {/if}
       <button onclick={() => actions.openPicker("move", store.selectedIds)} title="Move to another folder (M)"><Icon name="folder" size={13} />Move</button>
       <button onclick={() => actions.openPicker("add", store.selectedIds)} title="Also put in other folders, one copy of the file (A)"><Icon name="folder-plus" size={13} />Add to</button>
       {#if store.folderId != null}
         <button onclick={() => actions.removeFromFolder(store.selectedIds, store.folderId!)} title="Take out of this folder only"><Icon name="x" size={13} />Remove</button>
       {/if}
       <button class="ghost" onclick={() => store.clearSelection()} title="Clear selection (Esc)">Clear</button>
+    </div>
+  {:else if store.items.length}
+    <div class="sel">
+      <button class="ghost" onclick={() => store.startPicking()} title="Tick several memes with plain clicks, gaps allowed (or Ctrl+click)"><Icon name="check" size={13} />Select</button>
     </div>
   {/if}
 </div>

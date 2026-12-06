@@ -235,6 +235,7 @@
         <div><kbd>T</kbd> add tags · <kbd>F</kbd> favorite</div>
         <div><kbd>M</kbd> move to folder · <kbd>A</kbd> add to folder</div>
         <div><kbd>Enter</kbd> view · <kbd>Del</kbd> delete</div>
+        <div><kbd>Ctrl</kbd>+click or the tick box: pick several, gaps allowed</div>
         <div><kbd>/</kbd> or <kbd>Ctrl</kbd>+<kbd>F</kbd> search</div>
       </div>
     </div>

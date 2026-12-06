@@ -57,20 +57,37 @@
     e.preventDefault();
     const cur = store.focusId == null ? -1 : store.indexOf(store.focusId);
     const next = Math.min(store.items.length - 1, Math.max(0, cur < 0 ? 0 : cur + d));
-    store.select(store.items[next].id, e.shiftKey ? "range" : "single");
+    const id = store.items[next].id;
+    const ctrl = e.ctrlKey || e.metaKey;
+    // Ctrl+arrows (or arrows in select mode) only move the focus; Ctrl+Space / Space then ticks it.
+    if (e.shiftKey) store.select(id, ctrl || store.picking ? "range-add" : "range");
+    else if (ctrl || store.picking) store.focusId = id;
+    else store.select(id, "single");
     ensureVisible(next);
   }
 
   function onClick(e: MouseEvent, it: ItemSummary) {
     if (wasDragging()) return;
-    store.select(it.id, e.shiftKey ? "range" : e.ctrlKey || e.metaKey ? "toggle" : "single");
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (e.shiftKey) store.select(it.id, ctrl || store.picking ? "range-add" : "range");
+    else if (ctrl || store.picking) store.select(it.id, "toggle");
+    else store.select(it.id, "single");
+  }
+
+  // The round tick box on a tile: adds or removes it without losing the rest, and turns on
+  // select mode so the next plain clicks do the same.
+  function onTick(e: MouseEvent, it: ItemSummary) {
+    e.stopPropagation();
+    store.startPicking(); // a meme already selected by a plain click stays part of the pick
+    store.select(it.id, e.shiftKey ? "range-add" : "toggle");
   }
 
   let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
 
   function onContext(e: MouseEvent, it: ItemSummary) {
     e.preventDefault();
-    if (!store.selected.has(it.id)) store.select(it.id);
+    // In select mode, right-clicking an unticked meme acts on it alone and keeps the pick.
+    if (!store.selected.has(it.id) && !store.picking) store.select(it.id);
     const ids = store.targetIds(it.id);
     const many = ids.length > 1;
     const isText = it.kind === "text";
@@ -128,7 +145,8 @@
   bind:clientHeight={height}
   onscroll={() => (scrollTop = scroller!.scrollTop)}
   onclick={(e) => {
-    if (e.target === e.currentTarget) store.clearSelection();
+    // In select mode a stray click between tiles must not wipe the pick; Done / Esc end it.
+    if (e.target === e.currentTarget && !store.picking) store.clearSelection();
   }}
   onkeydown={() => {}}
   role="presentation"
@@ -154,7 +172,7 @@
     </div>
   {/if}
 
-  <div class="canvas" style:height="{rows * rowH + PAD * 2}px">
+  <div class="canvas" class:picking={store.picking} style:height="{rows * rowH + PAD * 2}px">
     {#each visible as { it, idx } (it.id)}
       {@const x = PAD + (idx % cols) * (tile + GAP)}
       {@const y = PAD + Math.floor(idx / cols) * rowH}
@@ -199,7 +217,16 @@
           {#if it.on_discord}<span class="badge discord" title="Also on Discord"><Icon name="discord" size={11} /></span>{/if}
         </div>
         {#if it.favorite}<span class="fav"><Icon name="star" size={14} fill /></span>{/if}
-        {#if store.selected.has(it.id)}<span class="check">✓</span>{/if}
+        <button
+          class="tick"
+          class:on={store.selected.has(it.id)}
+          onclick={(e) => onTick(e, it)}
+          onpointerdown={(e) => e.stopPropagation()}
+          ondblclick={(e) => e.stopPropagation()}
+          tabindex="-1"
+          title={store.selected.has(it.id) ? "Untick (keeps the others)" : "Tick to select more than one (Shift: everything up to here)"}
+          aria-label={store.selected.has(it.id) ? "Untick" : "Tick"}
+        ><Icon name="check" size={12} /></button>
       </div>
     {/each}
   </div>
@@ -315,19 +342,45 @@
     color: #fbbf24;
     filter: drop-shadow(0 1px 2px black);
   }
-  .check {
+  /* Round tick box, top-left: shows on hover, on every tile in select mode, and on ticked ones. */
+  .tick {
     position: absolute;
     top: 6px;
     left: 6px;
-    width: 20px;
-    height: 20px;
+    width: 22px;
+    height: 22px;
+    padding: 0;
     border-radius: 50%;
-    background: var(--accent);
-    color: white;
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    background: rgba(0, 0, 0, 0.45);
+    color: transparent;
     display: grid;
     place-items: center;
-    font-size: 12px;
-    font-weight: 700;
+    opacity: 0;
+    transition: opacity 0.1s, background 0.1s;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  }
+  .tile:hover .tick,
+  .picking .tick {
+    opacity: 1;
+  }
+  .tick:hover {
+    background: rgba(0, 0, 0, 0.7);
+    color: rgba(255, 255, 255, 0.6);
+  }
+  .tick.on {
+    opacity: 1;
+    background: var(--accent);
+    border-color: var(--accent);
+    color: white;
+  }
+  .picking .textcard,
+  .tile.selected .textcard {
+    padding-top: 34px;
+  }
+  .picking .tile:not(.selected) img,
+  .picking .tile:not(.selected) video {
+    opacity: 0.85;
   }
   .empty {
     position: absolute;

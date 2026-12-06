@@ -38,6 +38,8 @@ class AppStore {
 
   selected = new SvelteSet<number>();
   anchor = $state<number | null>(null);
+  /** Select mode (tick boxes / "Select" button): plain clicks toggle. Ends with Done or Esc. */
+  picking = $state(false);
   focusId = $state<number | null>(null);
   viewerId = $state<number | null>(null);
   /** Bumped whenever the focused item's details may have changed. */
@@ -219,18 +221,28 @@ class AppStore {
 
   // -------------------------------------------------------------- selection
 
-  select(id: number, mode: "single" | "toggle" | "range" = "single") {
+  /**
+   * - single: only this one
+   * - toggle: add or remove this one, keep the rest (Ctrl+click, the tick box, a click in select mode)
+   * - range: everything from the anchor to here, replacing the selection (Shift+click)
+   * - range-add: everything from the anchor to here, added to the selection (Ctrl+Shift+click,
+   *   Shift+click in select mode)
+   */
+  select(id: number, mode: "single" | "toggle" | "range" | "range-add" = "single") {
     if (mode === "toggle") {
       if (this.selected.has(id)) this.selected.delete(id);
       else this.selected.add(id);
       this.anchor = id;
-    } else if (mode === "range" && this.anchor != null) {
+    } else if ((mode === "range" || mode === "range-add") && this.anchor != null) {
       const a = this.indexOf(this.anchor);
       const b = this.indexOf(id);
       if (a >= 0 && b >= 0) {
-        this.selected.clear();
+        if (mode === "range") this.selected.clear();
         for (let i = Math.min(a, b); i <= Math.max(a, b); i++) this.selected.add(this.items[i].id);
       }
+    } else if (mode === "range-add") {
+      this.selected.add(id);
+      this.anchor = id;
     } else {
       this.selected.clear();
       this.selected.add(id);
@@ -246,6 +258,12 @@ class AppStore {
   clearSelection() {
     this.selected.clear();
     this.anchor = null;
+    this.picking = false;
+  }
+
+  /** Select mode: a plain click adds or removes a meme instead of selecting only that one. */
+  startPicking() {
+    this.picking = true;
   }
 
   /** Items an action should apply to: the selection, or the focused item. */

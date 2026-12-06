@@ -148,9 +148,13 @@
     } else if (e.key.toLowerCase() === "a" && !ctrl && ids.length) {
       e.preventDefault();
       actions.openPicker("add", ids);
+    } else if (e.key === " " && (ctrl || store.picking) && store.focusId != null) {
+      // Tick / untick the focused meme (after moving with Ctrl+arrows, or arrows in select mode).
+      e.preventDefault();
+      store.select(store.focusId, "toggle");
     } else if ((e.key === "Enter" || e.key === " ") && first != null) {
       e.preventDefault();
-      store.viewerId = first;
+      store.viewerId = store.picking && store.focusId != null ? store.focusId : first;
     } else if (e.key === "Escape") {
       store.clearSelection();
     }

@@ -34,6 +34,9 @@ The library lives in `%APPDATA%\com.memestore.desktop\library` (shared by dev an
   | `F` | Favorite |
   | `M` | Move to a folder |
   | `A` | Add to more folders (no second copy of the file) |
+  | `Ctrl+click` / tick box | Pick several memes, gaps allowed. The tick box (top-left of a tile, or the *Select* button) turns on select mode, where plain clicks tick memes; `Esc` ends it |
+  | `Shift+click` | Everything in between (`Ctrl+Shift+click`, or `Shift+click` in select mode, adds it to what is already picked) |
+  | `Ctrl+arrows`, `Ctrl+Space` | Move without changing the selection, then tick the meme you are on |
   | `Enter` | Open viewer |
   | `Del` | Delete |
   | `/` | Search |
