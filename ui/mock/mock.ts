@@ -1,0 +1,237 @@
+// Dev-only harness: open http://localhost:1420/mock/ in a normal browser to work on the UI
+// without the Rust backend. Not part of the production build.
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+
+type Item = {
+  id: number; kind: string; ext: string; width: number | null; height: number | null; duration_ms: number | null;
+  title: string; source_name: string; favorite: boolean; media_path: string | null; thumb_path: string | null;
+  text_preview: string; on_discord: boolean; tags: { name: string; source: string }[]; folders: number[];
+  ocr_text: string | null; note: string; text_body: string;
+};
+
+const A = "/mock/assets/";
+let folders: { id: number; parent_id: number | null; name: string; count: number }[] = [
+  { id: 1, parent_id: null, name: "reactions", count: 3 },
+  { id: 2, parent_id: null, name: "gaming", count: 1 },
+  { id: 3, parent_id: 2, name: "minecraft", count: 1 },
+  { id: 4, parent_id: null, name: "Discord", count: 0 },
+  { id: 5, parent_id: 4, name: "#memes", count: 0 },
+  { id: 6, parent_id: 4, name: "#cars", count: 0 },
+];
+let folderSeq = 10;
+let items: Item[] = [
+  mk(1, "image", "code-compiles.png", 1, ["programming"], "WHEN THE CODE\nCOMPILES FIRST TRY", ["code", "compiles", "first", "try"]),
+  mk(2, "image", "monday.png", 1, [], "ME ON MONDAY\nMORNING", ["monday", "morning"]),
+  mk(3, "gif", "spinning.gif", 1, ["reaction"], "", []),
+  mk(4, "image", "lag.png", 2, ["gaming"], "ONE MORE GAME\nSAID NO ONE EVER", ["game", "said", "one", "ever"]),
+  mk(5, "image", "creeper.png", 3, [], "AW MAN\nSSSSS", ["man"]),
+  mk(6, "video", "test-clip.mp4", null, [], "", []),
+  {
+    ...mk(7, "text", "", 1, ["copypasta"], null, []),
+    title: "Navy seal",
+    text_body: "What the heck did you just say about me, you little meme? I'll have you know I graduated top of my class.",
+  },
+];
+items[0].favorite = true;
+items[0].folders.push(5); // one meme in two folders
+items[3].on_discord = true;
+items[5].duration_ms = 4000;
+items[5].thumb_path = A + "test-clip.jpg";
+for (const it of items) it.text_preview = it.text_body.slice(0, 280);
+
+function mk(id: number, kind: string, file: string, folder: number | null, manual: string[], ocr: string | null, auto: string[]): Item {
+  return {
+    id, kind, ext: file.split(".").pop() ?? "", width: kind === "text" ? null : 800, height: kind === "text" ? null : 600,
+    duration_ms: null, title: "", source_name: file, favorite: false,
+    media_path: file ? A + file : null, thumb_path: kind === "image" || kind === "gif" ? A + file : null,
+    text_preview: "", on_discord: false, folders: folder == null ? [] : [folder], ocr_text: ocr, note: "", text_body: "",
+    tags: [...manual, ...auto].map((name) => ({ name, source: "manual" })),
+  };
+}
+
+function matches(it: Item, q: string): boolean {
+  return q.split(/\s+/).filter(Boolean).every((t) => {
+    if (t.startsWith("tag:")) return it.tags.some((x) => x.name === t.slice(4));
+    if (t.startsWith("type:")) return it.kind === t.slice(5);
+    if (t === "is:fav") return it.favorite;
+    if (t === "is:untagged") return it.tags.length === 0;
+    if (t === "folder:none") return it.folders.length === 0;
+    const hay = [it.title, it.source_name, it.text_body, it.ocr_text ?? "", ...it.tags.map((x) => x.name)].join(" ").toLowerCase();
+    return hay.includes(t.toLowerCase());
+  });
+}
+
+function descendants(id: number): number[] {
+  return [id, ...folders.filter((f) => f.parent_id === id).flatMap((f) => descendants(f.id))];
+}
+
+function memberships(ids: number[]): [number, number][] {
+  return items.filter((i) => ids.includes(i.id)).flatMap((i) => i.folders.map((f) => [i.id, f] as [number, number]));
+}
+
+function pathOf(id: number): string {
+  const f = folders.find((x) => x.id === id);
+  if (!f) return "";
+  return f.parent_id == null ? f.name : `${pathOf(f.parent_id)} › ${f.name}`;
+}
+
+function tagCounts() {
+  const m = new Map<string, number>();
+  for (const it of items) for (const t of it.tags) m.set(t.name, (m.get(t.name) ?? 0) + 1);
+  return [...m].map(([name, count], i) => ({ id: i + 1, name, count })).sort((a, b) => b.count - a.count);
+}
+
+mockWindows("main");
+mockIPC(
+  (cmd, args: any) => {
+    switch (cmd) {
+      case "library_info":
+        return {
+          root: "C:\\mock",
+          ffmpeg: true,
+          stats: {
+            items: items.length, images: 4, gifs: 1, videos: 1, texts: 1, favorites: items.filter((i) => i.favorite).length,
+            untagged: items.filter((i) => !i.tags.length).length, unfiled: items.filter((i) => !i.folders.length).length, on_discord: 1, bytes: 1_234_567,
+          },
+        };
+      case "search": {
+        const r = args.req;
+        let list = items.filter((i) => matches(i, r.query));
+        if (r.folder_id != null) {
+          const ok = descendants(r.folder_id);
+          list = list.filter((i) => i.folders.some((f) => ok.includes(f)));
+        }
+        return { items: list.slice(r.offset, r.offset + r.limit), total: list.length };
+      }
+      case "get_item": {
+        const it = items.find((i) => i.id === args.id)!;
+        return {
+          ...it, hash: "ab".repeat(32), size: 120_000,
+          folders: it.folders.map((id) => ({ id, name: folders.find((f) => f.id === id)?.name ?? "", path: pathOf(id) })),
+          created_at: Date.now() - 86_400_000 * 30,
+          added_at: Date.now(),
+          discord: it.on_discord
+            ? [{ id: 1, guild_id: "1", channel_id: "2", message_id: "3", attachment_id: "4", filename: it.source_name, cdn_url: "", url_expires_at: null, origin: "imported", posted_at: Date.now() - 86_400_000 * 90 }]
+            : [],
+        };
+      }
+      case "set_favorite":
+        for (const it of items) if (args.ids.includes(it.id)) it.favorite = args.favorite;
+        return null;
+      case "add_tags":
+        for (const it of items)
+          if (args.ids.includes(it.id))
+            for (const t of args.tags) if (!it.tags.some((x) => x.name === t.toLowerCase())) it.tags.push({ name: t.toLowerCase(), source: "manual" });
+        return null;
+      case "remove_tags":
+        for (const it of items) if (args.ids.includes(it.id)) it.tags = it.tags.filter((t) => !args.tags.includes(t.name));
+        return null;
+      case "move_items": {
+        const out = args.fromFolderId == null ? null : descendants(args.fromFolderId);
+        for (const it of items)
+          if (args.ids.includes(it.id)) {
+            it.folders = out == null ? [] : it.folders.filter((f) => !out.includes(f));
+            if (args.folderId != null && !it.folders.includes(args.folderId)) it.folders.push(args.folderId);
+          }
+        return null;
+      }
+      case "add_to_folders":
+        for (const it of items)
+          if (args.ids.includes(it.id)) for (const f of args.folderIds) if (!it.folders.includes(f)) it.folders.push(f);
+        return null;
+      case "remove_from_folders":
+        for (const it of items) if (args.ids.includes(it.id)) it.folders = it.folders.filter((f) => !args.folderIds.includes(f));
+        return null;
+      case "item_memberships":
+        return memberships(args.ids);
+      case "set_memberships":
+        for (const it of items)
+          if (args.ids.includes(it.id)) it.folders = args.pairs.filter((p: number[]) => p[0] === it.id).map((p: number[]) => p[1]);
+        return null;
+      case "folder_counts_for": {
+        const m = new Map<number, number>();
+        for (const [, f] of memberships(args.ids)) m.set(f, (m.get(f) ?? 0) + 1);
+        return [...m];
+      }
+      case "create_folder": {
+        const id = ++folderSeq;
+        folders.push({ id, parent_id: args.parentId, name: args.name, count: 0 });
+        return id;
+      }
+      case "rename_folder":
+        folders.find((f) => f.id === args.id)!.name = args.name;
+        return null;
+      case "move_folder":
+        if (descendants(args.id).includes(args.parentId)) throw "A folder can't go inside itself";
+        folders.find((f) => f.id === args.id)!.parent_id = args.parentId;
+        return null;
+      case "delete_folder": {
+        const f = folders.find((x) => x.id === args.id)!;
+        for (const it of items)
+          if (it.folders.includes(f.id)) {
+            it.folders = it.folders.filter((x) => x !== f.id);
+            if (f.parent_id != null && !it.folders.includes(f.parent_id)) it.folders.push(f.parent_id);
+          }
+        for (const k of folders) if (k.parent_id === f.id) k.parent_id = f.parent_id;
+        folders = folders.filter((x) => x.id !== f.id);
+        return null;
+      }
+      case "delete_items":
+        items = items.filter((i) => !args.ids.includes(i.id));
+        return args.ids.length;
+      case "list_folders":
+        return folders.map((f) => ({ ...f, count: items.filter((i) => i.folders.includes(f.id)).length }));
+      case "list_tags":
+        return tagCounts();
+      case "list_saved_searches":
+        return [{ id: 1, name: "Programming", query: "tag:programming" }];
+      case "job_stats":
+        return [{ kind: "ocr", queued: 3, running: 1, failed: 0 }, { kind: "download", queued: 0, running: 0, failed: 2 }];
+      case "failed_jobs":
+        return [
+          { id: 9, kind: "download", item_id: null, attempts: 8, last_error: "HTTP 500 from cdn.discordapp.com", payload: {} },
+          { id: 10, kind: "download", item_id: null, attempts: 8, last_error: "timed out", payload: {} },
+        ];
+      case "discord_status":
+        return {
+          connected: true, has_token: true, bot: { id: "123", username: "MemeVault", bot: true },
+          invite_url: "https://discord.com/oauth2/authorize?client_id=123&scope=bot&permissions=101376",
+          settings: { guild_id: "g1", guild_name: "The Meme Server", vault_channel_id: "c9", auto_upload: true, folder_root: "Discord", max_download_mb: 0, keep_watching: false },
+          channels: [
+            { channel_id: "c1", guild_id: "g1", name: "memes", oldest_seen_id: "1", newest_seen_id: "9", backfill_done: true, watch: true, found: 1840, downloaded: 1838 },
+            { channel_id: "c2", guild_id: "g1", name: "shitposting", oldest_seen_id: "5", newest_seen_id: "9", backfill_done: false, watch: true, found: 412, downloaded: 380 },
+          ],
+          sync: { running: true, phase: "Importing history", channel: "#shitposting", messages_scanned: 2300, queued: 32, last_error: null, last_sync_at: null },
+          upload_limit: 50 * 1048576,
+          backup: { enabled: true, last_at: Date.now() - 3 * 3600_000, last_size: 2_400_000, last_error: null, pending_changes: 41 },
+          skipped: [3, 180 * 1048576],
+        };
+      case "discord_list_backups":
+        return [
+          { message_id: "b2", filename: "meme-store-backup-2026-12-06_0400.db.gz", size: 2_400_000, created_at: Date.now() - 3 * 3600_000 },
+          { message_id: "b1", filename: "meme-store-backup-2026-12-05_0400.db.gz", size: 2_300_000, created_at: Date.now() - 27 * 3600_000 },
+        ];
+      case "discord_guilds":
+        return [{ id: "g1", name: "The Meme Server", premium_tier: 2 }];
+      case "discord_channels":
+        return [
+          { id: "c1", type: 0, name: "memes", parent_id: null, position: 0 },
+          { id: "c2", type: 0, name: "shitposting", parent_id: null, position: 1 },
+          { id: "c3", type: 0, name: "general", parent_id: null, position: 2 },
+          { id: "c9", type: 0, name: "meme-vault", parent_id: null, position: 3 },
+        ];
+      case "copy_discord_links":
+        return { copied: args.ids.length, uploading: 0, missing: 0 };
+      case "import_status":
+        return { running: false, total: 0, done: 0, added: 0, duplicates: 0, skipped: 0, current: "", errors: [] };
+      default:
+        console.debug("mock: unhandled", cmd, args);
+        return null;
+    }
+  },
+  { shouldMockEvents: true },
+);
+// Serve "library paths" straight from the dev server.
+(window as any).__TAURI_INTERNALS__.convertFileSrc = (p: string) => p;
+
+await import("../src/main");

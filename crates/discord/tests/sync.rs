@@ -1,0 +1,358 @@
+use meme_core::jobs::{self, Failure};
+use meme_core::search::SearchRequest;
+use meme_core::Library;
+use meme_discord::sync::{self, ChannelCursor, DiscordSettings, LinkResult};
+use meme_discord::Client;
+use serde_json::json;
+use wiremock::matchers::{body_partial_json, method, path, query_param, query_param_is_missing};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+const GIF2: &[u8] = b"GIF89a\x02\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x02\x00\x01\x00\x00\x02\x02D\x01\x00;";
+
+fn lib() -> (tempfile::TempDir, Library) {
+    let d = tempfile::tempdir().unwrap();
+    let l = Library::open(d.path().join("lib")).unwrap();
+    (d, l)
+}
+
+fn msg(server: &str, id: &str, file: &str, size: usize, ex: &str) -> serde_json::Value {
+    json!({
+        "id": id, "channel_id": "c1", "content": "", "timestamp": "2024-01-01T00:00:00Z",
+        "attachments": [{ "id": format!("a{id}"), "filename": file, "size": size,
+                           "url": format!("{server}/cdn/{file}?ex={ex}&is=0&hm=x"), "content_type": "image/gif" }],
+        "embeds": []
+    })
+}
+
+fn cursor(lib: &Library) -> ChannelCursor {
+    sync::list_cursors(lib).unwrap().into_iter().find(|c| c.channel_id == "c1").unwrap()
+}
+
+fn pending_ref_ids(lib: &Library) -> Vec<i64> {
+    let conn = lib.conn();
+    let mut s = conn.prepare("SELECT id FROM discord_refs WHERE item_id IS NULL ORDER BY id").unwrap();
+    s.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+}
+
+#[tokio::test]
+async fn import_history_resumes_and_polls_new_messages() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let (_d, lib) = lib();
+    sync::set_watched(&lib, "g1", &[("c1".into(), "memes".into())]).unwrap();
+
+    // First page: rate limited once, then two messages (fewer than 100 = end of history).
+    Mock::given(method("GET"))
+        .and(path("/channels/c1/messages"))
+        .and(query_param_is_missing("before"))
+        .and(query_param_is_missing("after"))
+        .respond_with(ResponseTemplate::new(429).set_body_json(json!({ "retry_after": 0.05, "global": false })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/channels/c1/messages"))
+        .and(query_param_is_missing("before"))
+        .and(query_param_is_missing("after"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            msg(&base, "300", "b.gif", GIF2.len(), "ffffffff"),
+            msg(&base, "200", "a.gif", GIF.len(), "ffffffff"),
+        ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/channels/c1/messages"))
+        .and(query_param("after", "300"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([msg(&base, "400", "a-again.gif", GIF.len(), "ffffffff")])))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/channels/c1/messages"))
+        .and(query_param("after", "400"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+
+    let client = Client::with_base("token", &base).unwrap();
+    let out = sync::backfill_page(&lib, &client, &cursor(&lib)).await.unwrap();
+    assert_eq!((out.messages, out.queued, out.done), (2, 2, true));
+    let c = cursor(&lib);
+    assert_eq!(c.oldest_seen_id.as_deref(), Some("200"));
+    assert_eq!(c.newest_seen_id.as_deref(), Some("300"));
+    assert!(c.backfill_done);
+
+    // Re-recording the same messages must not duplicate anything.
+    assert_eq!(sync::poll_new(&lib, &client, &c).await.unwrap(), 1);
+    assert_eq!(cursor(&lib).newest_seen_id.as_deref(), Some("400"));
+    assert_eq!(cursor(&lib).found, 3);
+    assert_eq!(meme_core::jobs::stats(&lib.conn()).unwrap()[0].queued, 3);
+
+    // Downloads: a.gif and a-again.gif are the same bytes -> one library item with two refs.
+    for (name, bytes) in [("a.gif", GIF), ("b.gif", GIF2), ("a-again.gif", GIF)] {
+        Mock::given(method("GET"))
+            .and(path(format!("/cdn/{name}")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
+            .mount(&server)
+            .await;
+    }
+    let mut items = Vec::new();
+    for r in pending_ref_ids(&lib) {
+        items.push(sync::download_ref(&lib, Some(&client), r, false).await.unwrap().item().unwrap());
+    }
+    // Refs are recorded newest message first: b.gif (300), a.gif (200), then a-again.gif (400).
+    assert_eq!(items[1], items[2]);
+    assert_ne!(items[0], items[1]);
+    let res = lib.search(&SearchRequest { query: "folder:#memes".into(), ..Default::default() }).unwrap();
+    assert_eq!(res.total, 2, "items land in Discord › #memes");
+    assert!(res.items.iter().all(|i| i.on_discord));
+    assert_eq!(cursor(&lib).downloaded, 3);
+}
+
+#[tokio::test]
+async fn expired_link_is_refreshed_without_using_up_retries() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let (_d, lib) = lib();
+    sync::set_watched(&lib, "g1", &[("c1".into(), "memes".into())]).unwrap();
+    Mock::given(method("GET"))
+        .and(path("/channels/c1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([msg(&base, "500", "old.gif", GIF.len(), "1")])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET")).and(path("/cdn/old.gif")).respond_with(ResponseTemplate::new(404)).mount(&server).await;
+    let original = format!("{base}/cdn/old.gif?ex=1&is=0&hm=x");
+    Mock::given(method("POST"))
+        .and(path("/attachments/refresh-urls"))
+        .and(body_partial_json(json!({ "attachment_urls": [original.clone()] })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "refreshed_urls": [{ "original": original, "refreshed": format!("{base}/cdn/new.gif?ex=ffffffff&is=0&hm=y") }]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cdn/new.gif"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(GIF))
+        .mount(&server)
+        .await;
+
+    let client = Client::with_base("token", &base).unwrap();
+    sync::backfill_page(&lib, &client, &cursor(&lib)).await.unwrap();
+    let r = pending_ref_ids(&lib)[0];
+    match sync::download_ref(&lib, Some(&client), r, false).await {
+        Err(Failure::RetryFree { .. }) => {}
+        other => panic!("expected a free retry after refresh, got {other:?}"),
+    }
+    let item = sync::download_ref(&lib, Some(&client), r, false).await.unwrap().item().unwrap();
+    assert!(lib.get_item(item).unwrap().discord[0].cdn_url.contains("new.gif"));
+}
+
+#[tokio::test]
+async fn deleted_message_fails_permanently_and_bad_sizes_retry() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let (_d, lib) = lib();
+    sync::set_watched(&lib, "g1", &[("c1".into(), "memes".into())]).unwrap();
+    Mock::given(method("GET"))
+        .and(path("/channels/c1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            msg(&base, "600", "gone.gif", GIF.len(), "ffffffff"),
+            msg(&base, "601", "reencoded.gif", 9999, "ffffffff"),
+            msg(&base, "602", "flaky.gif", GIF.len(), "ffffffff"),
+            msg(&base, "603", "empty.gif", GIF.len(), "ffffffff"),
+        ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET")).and(path("/cdn/gone.gif")).respond_with(ResponseTemplate::new(404)).mount(&server).await;
+    Mock::given(method("GET")).and(path("/channels/c1/messages/600")).respond_with(ResponseTemplate::new(404)).mount(&server).await;
+    Mock::given(method("GET")).and(path("/cdn/reencoded.gif")).respond_with(ResponseTemplate::new(200).set_body_bytes(GIF)).mount(&server).await;
+    Mock::given(method("GET")).and(path("/cdn/flaky.gif")).respond_with(ResponseTemplate::new(503)).mount(&server).await;
+    Mock::given(method("GET")).and(path("/cdn/empty.gif")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
+
+    let client = Client::with_base("token", &base).unwrap();
+    sync::backfill_page(&lib, &client, &cursor(&lib)).await.unwrap();
+    let ids = pending_ref_ids(&lib);
+    let results: Vec<_> = futures_join(ids.iter().map(|r| sync::download_ref(&lib, Some(&client), *r, false))).await;
+    // Order of refs: newest message first in the page → 600, 601, 602, 603 inserted in that order.
+    assert!(matches!(&results[0], Err(Failure::Permanent { error }) if error.contains("deleted")), "{:?}", results[0]);
+    // The CDN re-encodes images, so a size different from Discord's metadata is fine.
+    assert!(matches!(&results[1], Ok(sync::Downloaded::Item(_))), "{:?}", results[1]);
+    assert!(matches!(&results[2], Err(Failure::Retry { .. })), "{:?}", results[2]);
+    assert!(matches!(&results[3], Err(Failure::Retry { error, .. }) if error.contains("incomplete")), "{:?}", results[3]);
+    assert_eq!(lib.stats().unwrap().items, 1);
+    assert_eq!(std::fs::read_dir(lib.root().join("tmp")).unwrap().count(), 0, "no temp files left");
+}
+
+#[tokio::test]
+async fn big_files_get_their_own_lane_and_can_be_skipped() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let (_d, lib) = lib();
+    sync::set_watched(&lib, "g1", &[("c1".into(), "memes".into())]).unwrap();
+    let huge = 60 * 1024 * 1024;
+    Mock::given(method("GET"))
+        .and(path("/channels/c1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            msg(&base, "700", "huge.gif", huge, "ffffffff"),
+            msg(&base, "701", "small.gif", GIF.len(), "ffffffff"),
+        ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET")).and(path("/cdn/huge.gif")).respond_with(ResponseTemplate::new(200).set_body_bytes(GIF)).mount(&server).await;
+    let client = Client::with_base("token", &base).unwrap();
+    sync::backfill_page(&lib, &client, &cursor(&lib)).await.unwrap();
+
+    let kinds: Vec<String> = {
+        let conn = lib.conn();
+        let mut st = conn.prepare("SELECT kind FROM jobs ORDER BY id").unwrap();
+        st.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+    };
+    assert_eq!(kinds, vec![jobs::DOWNLOAD_BIG, jobs::DOWNLOAD]);
+
+    // With a 50 MB limit the huge file is skipped and reported, and can still be fetched on request.
+    let mut s = sync::load_settings(&lib).unwrap();
+    s.max_download_mb = 50;
+    sync::save_settings(&lib, &s).unwrap();
+    let huge_ref = pending_ref_ids(&lib)[0];
+    assert_eq!(sync::download_ref(&lib, Some(&client), huge_ref, false).await.unwrap(), sync::Downloaded::Skipped);
+    lib.conn().execute("DELETE FROM jobs", []).unwrap();
+    assert_eq!(sync::skipped_downloads(&lib).unwrap().0, 2, "small one has no job either now");
+    assert_eq!(sync::queue_skipped(&lib).unwrap(), 2);
+    assert_eq!(sync::skipped_downloads(&lib).unwrap().0, 0);
+    assert!(matches!(sync::download_ref(&lib, Some(&client), huge_ref, true).await, Ok(sync::Downloaded::Item(_))));
+}
+
+async fn futures_join<F: std::future::Future>(it: impl Iterator<Item = F>) -> Vec<F::Output> {
+    let mut out = Vec::new();
+    for f in it {
+        out.push(f.await);
+    }
+    out
+}
+
+#[tokio::test]
+async fn uploads_to_vault_and_refreshes_links_for_copying() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let (dir, lib) = lib();
+    sync::save_settings(
+        &lib,
+        &DiscordSettings { guild_id: Some("g1".into()), vault_channel_id: Some("vault".into()), auto_upload: true, ..Default::default() },
+    )
+    .unwrap();
+    let f = dir.path().join("local.gif");
+    std::fs::write(&f, GIF).unwrap();
+    let item = lib.add_file(&f, &Default::default()).unwrap().item_id;
+
+    // Text memes are never uploaded; already-tried items aren't queued twice.
+    lib.add_text("", "copypasta", None, &[]).unwrap();
+    assert_eq!(sync::queue_uploads(&lib).unwrap(), 1);
+    assert_eq!(sync::queue_uploads(&lib).unwrap(), 0);
+
+    Mock::given(method("POST"))
+        .and(path("/channels/vault/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "900", "channel_id": "vault", "content": "", "timestamp": "2024-01-01T00:00:00Z",
+            "attachments": [{ "id": "a900", "filename": "local.gif", "size": GIF.len(),
+                               "url": "https://cdn.discordapp.com/attachments/vault/a900/local.gif?ex=1&is=0&hm=z" }],
+            "embeds": []
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/attachments/refresh-urls"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "refreshed_urls": [{ "original": "x", "refreshed": "https://cdn.discordapp.com/attachments/vault/a900/local.gif?ex=ffffffff&is=1&hm=new" }]
+        })))
+        .mount(&server)
+        .await;
+
+    let client = Client::with_base("token", &base).unwrap();
+    // Too big for the limit -> stays local, permanently.
+    assert!(matches!(sync::upload_item(&lib, &client, item, 10).await, Err(Failure::Permanent { .. })));
+    sync::upload_item(&lib, &client, item, 20 * 1024 * 1024).await.unwrap();
+    sync::upload_item(&lib, &client, item, 20 * 1024 * 1024).await.unwrap(); // no second upload
+
+    // The stored link is expired (ex=1), so copying asks Discord for a fresh one.
+    match sync::fresh_link(&lib, Some(&client), item).await.unwrap() {
+        LinkResult::Ready { url } => assert!(url.contains("hm=new")),
+        other => panic!("{other:?}"),
+    }
+    // Now cached and valid: no client needed.
+    assert!(matches!(sync::fresh_link(&lib, None, item).await.unwrap(), LinkResult::Ready { .. }));
+}
+
+#[tokio::test]
+async fn backup_restore_round_trip_and_refetch_files() {
+    use meme_discord::backup;
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let client = Client::with_base("token", &base).unwrap();
+    let vault = DiscordSettings { guild_id: Some("g1".into()), vault_channel_id: Some("vault".into()), ..Default::default() };
+
+    // Library 1: one meme imported from Discord, tagged by hand.
+    let (_d1, lib1) = lib();
+    sync::save_settings(&lib1, &vault).unwrap();
+    sync::set_watched(&lib1, "g1", &[("c1".into(), "memes".into())]).unwrap();
+    Mock::given(method("GET"))
+        .and(path("/channels/c1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([msg(&base, "800", "a.gif", GIF.len(), "ffffffff")])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET")).and(path("/cdn/a.gif")).respond_with(ResponseTemplate::new(200).set_body_bytes(GIF)).mount(&server).await;
+    sync::backfill_page(&lib1, &client, &cursor(&lib1)).await.unwrap();
+    let item = sync::download_ref(&lib1, Some(&client), pending_ref_ids(&lib1)[0], false).await.unwrap().item().unwrap();
+    lib1.add_tags(&[item], &["cat".into()], "manual").unwrap();
+
+    let backup_msg = json!({
+        "id": "900", "channel_id": "vault", "content": "", "timestamp": "2024-01-01T00:00:00Z",
+        "attachments": [{ "id": "b900", "filename": "meme-store-backup-2026-12-06_0400.db.gz", "size": 1,
+                           "url": format!("{base}/cdn/backup.gz") }],
+        "embeds": []
+    });
+    Mock::given(method("POST"))
+        .and(path("/channels/vault/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(backup_msg.clone()))
+        .mount(&server)
+        .await;
+    assert!(backup::due(&lib1).unwrap(), "never backed up + changes → due");
+    let st = backup::backup_now(&lib1, &client, 20 * 1024 * 1024).await.unwrap();
+    assert!(st.last_size > 0 && st.last_error.is_none() && st.pending_changes == 0, "{st:?}");
+    assert!(!backup::due(&lib1).unwrap());
+
+    // Pull the uploaded .gz out of the multipart request.
+    let reqs = server.received_requests().await.unwrap();
+    let body = &reqs.iter().rev().find(|r| r.method.as_str() == "POST").unwrap().body;
+    let start = body.windows(3).position(|w| w == [0x1f, 0x8b, 0x08]).expect("gzip data in upload");
+    let end = body.windows(4).rposition(|w| w == b"\r\n--").unwrap();
+    let gz = body[start..end].to_vec();
+    Mock::given(method("GET")).and(path("/cdn/backup.gz")).respond_with(ResponseTemplate::new(200).set_body_bytes(gz)).mount(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/channels/vault/messages/900"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(backup_msg.clone()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/channels/vault/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([backup_msg])))
+        .mount(&server)
+        .await;
+
+    // Library 2 ("new PC"): empty, just pointed at the same vault.
+    let (_d2, lib2) = lib();
+    sync::save_settings(&lib2, &vault).unwrap();
+    let found = backup::list(&lib2, &client).await.unwrap();
+    assert_eq!(found.len(), 1);
+    let queued = backup::restore(&lib2, &client, &found[0].message_id).await.unwrap();
+    assert_eq!(queued, 1, "the meme's file is fetched again");
+    let res = lib2.search(&SearchRequest { query: "tag:cat".into(), ..Default::default() }).unwrap();
+    assert_eq!(res.total, 1, "tags came back");
+    let id = res.items[0].id;
+    assert_eq!(lib2.items_missing_files().unwrap(), vec![id]);
+    backup::refetch_item(&lib2, &client, id).await.unwrap();
+    assert!(lib2.items_missing_files().unwrap().is_empty());
+    let path = lib2.get_item(id).unwrap().summary.media_path.unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), GIF);
+}

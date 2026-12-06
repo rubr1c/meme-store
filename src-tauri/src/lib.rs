@@ -1,0 +1,110 @@
+mod clipboard;
+mod commands;
+mod discord;
+mod import;
+mod state;
+mod workers;
+
+use meme_core::Library;
+use state::{AppState, ImportProgress};
+use std::sync::{Arc, Mutex};
+use tauri::Manager;
+use tokio::sync::Notify;
+
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,meme_store_lib=debug".into()),
+        )
+        .init();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let root = app.path().app_data_dir()?.join("library");
+            let lib = Arc::new(Library::open(&root)?);
+            app.asset_protocol_scope().allow_directory(&root, true)?;
+
+            let ff_dir = lib.get_setting("ffmpeg_dir")?.map(std::path::PathBuf::from);
+            let ffmpeg = meme_media::Ffmpeg::locate(ff_dir.as_deref());
+            if ffmpeg.is_none() {
+                tracing::warn!("ffmpeg not found: video thumbnails disabled");
+            }
+            tracing::info!(root = %root.display(), "library opened");
+
+            let ocr: Option<Arc<dyn meme_ocr::OcrEngine>> = meme_ocr::default_engine().map(Arc::from);
+            tracing::info!(engine = ocr.as_ref().map(|e| e.name()).unwrap_or("none"), "OCR");
+
+            let state = AppState {
+                lib,
+                ffmpeg,
+                ocr,
+                jobs_notify: Arc::new(Notify::new()),
+                import: Arc::new(Mutex::new(ImportProgress::default())),
+                discord: Arc::new(discord::DiscordState::default()),
+            };
+            workers::spawn_all(app.handle().clone(), &state);
+            discord::start(app.handle().clone(), &state);
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::library_info,
+            commands::search,
+            commands::get_item,
+            commands::update_item,
+            commands::set_favorite,
+            commands::add_tags,
+            commands::remove_tags,
+            commands::move_items,
+            commands::add_to_folders,
+            commands::remove_from_folders,
+            commands::item_memberships,
+            commands::set_memberships,
+            commands::folder_counts_for,
+            commands::delete_items,
+            commands::create_text_item,
+            commands::list_folders,
+            commands::create_folder,
+            commands::rename_folder,
+            commands::move_folder,
+            commands::delete_folder,
+            commands::list_tags,
+            commands::rename_tag,
+            commands::delete_tag,
+            commands::list_saved_searches,
+            commands::save_search,
+            commands::delete_saved_search,
+            commands::rescan_text,
+            commands::set_ocr_text,
+            commands::job_stats,
+            commands::failed_jobs,
+            commands::retry_failed_jobs,
+            commands::clear_failed_jobs,
+            commands::import_paths,
+            commands::import_status,
+            commands::copy_files,
+            commands::copy_image,
+            commands::copy_text,
+            commands::reveal_item,
+            commands::open_item,
+            commands::open_url,
+            discord::discord_status,
+            discord::discord_connect,
+            discord::discord_disconnect,
+            discord::discord_guilds,
+            discord::discord_channels,
+            discord::discord_save_settings,
+            discord::discord_sync_now,
+            discord::discord_rescan_channel,
+            discord::copy_discord_links,
+            discord::discord_download_skipped,
+            discord::discord_set_backup_enabled,
+            discord::discord_backup_now,
+            discord::discord_list_backups,
+            discord::discord_restore_backup,
+            discord::discord_refetch_missing,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Meme Store");
+}

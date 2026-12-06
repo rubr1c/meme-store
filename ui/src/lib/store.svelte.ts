@@ -1,0 +1,468 @@
+import { SvelteSet } from "svelte/reactivity";
+import {
+  api,
+  type Folder,
+  type ImportProgress,
+  type ItemSummary,
+  type KindStats,
+  type LibraryInfo,
+  type SavedSearch,
+  type Sort,
+  type TagCount,
+} from "./api";
+
+export type View = "all" | "fav" | "untagged" | "unfiled" | "text" | "video" | "gif" | "image" | "local";
+
+export const VIEWS: { id: View; label: string; filter: string }[] = [
+  { id: "all", label: "All memes", filter: "" },
+  { id: "fav", label: "Favorites", filter: "is:fav" },
+  { id: "image", label: "Images", filter: "type:image" },
+  { id: "gif", label: "GIFs", filter: "type:gif" },
+  { id: "video", label: "Videos", filter: "type:video" },
+  { id: "text", label: "Text", filter: "type:text" },
+  { id: "untagged", label: "Untagged", filter: "is:untagged" },
+  { id: "unfiled", label: "Unfiled", filter: "folder:none" },
+];
+
+const PAGE = 400;
+
+class AppStore {
+  query = $state("");
+  view = $state<View>("all");
+  folderId = $state<number | null>(null);
+  sort = $state<Sort>("auto");
+
+  items = $state<ItemSummary[]>([]);
+  total = $state(0);
+  loading = $state(false);
+
+  selected = new SvelteSet<number>();
+  anchor = $state<number | null>(null);
+  focusId = $state<number | null>(null);
+  viewerId = $state<number | null>(null);
+  /** Bumped whenever the focused item's details may have changed. */
+  detailVersion = $state(0);
+
+  folders = $state<Folder[]>([]);
+  tags = $state<TagCount[]>([]);
+  saved = $state<SavedSearch[]>([]);
+  info = $state<LibraryInfo | null>(null);
+  jobStats = $state<KindStats[]>([]);
+  importProgress = $state<ImportProgress | null>(null);
+
+  discord = $state<import("./api").DiscordStatus | null>(null);
+  showDiscord = $state(false);
+
+  tileSize = $state(Number(localStorage.getItem("tileSize") ?? 180));
+  showJobs = $state(false);
+
+  /** Open folder picker: put memes in folders, move them, or move a folder. */
+  picker = $state<PickerState | null>(null);
+  /** Folders used lately, newest first (shown at the top of the picker). */
+  recentFolders = $state<number[]>(JSON.parse(localStorage.getItem("recentFolders") ?? "[]"));
+
+  folderById = $derived(new Map(this.folders.map((f) => [f.id, f])));
+
+  /** Full path of a folder for display, e.g. "Discord › #cars". */
+  folderPath(id: number | null): string {
+    if (id == null) return "Unfiled";
+    const parts: string[] = [];
+    let cur = this.folderById.get(id);
+    for (let guard = 0; cur && guard < 32; guard++) {
+      parts.unshift(cur.name);
+      cur = cur.parent_id == null ? undefined : this.folderById.get(cur.parent_id);
+    }
+    return parts.join(" › ") || "folder";
+  }
+
+  /** Which sidebar folders are expanded. */
+  openFolders = $state<Record<number, boolean>>(JSON.parse(localStorage.getItem("openFolders") ?? "{}"));
+
+  setFolderOpen(id: number, open: boolean) {
+    this.openFolders[id] = open;
+    localStorage.setItem("openFolders", JSON.stringify(this.openFolders));
+  }
+
+  setAllFoldersOpen(open: boolean) {
+    this.openFolders = open ? Object.fromEntries(this.folders.map((f) => [f.id, true])) : {};
+    localStorage.setItem("openFolders", JSON.stringify(this.openFolders));
+  }
+
+  touchRecent(id: number) {
+    this.recentFolders = [id, ...this.recentFolders.filter((x) => x !== id)].slice(0, 6);
+    localStorage.setItem("recentFolders", JSON.stringify(this.recentFolders));
+  }
+
+  #searchSeq = 0;
+  #index = new Map<number, number>();
+
+  get effectiveQuery(): string {
+    const v = VIEWS.find((x) => x.id === this.view)?.filter ?? "";
+    return [v, this.query.trim()].filter(Boolean).join(" ");
+  }
+
+  get selectedIds(): number[] {
+    return [...this.selected];
+  }
+
+  get focused(): ItemSummary | undefined {
+    if (this.focusId == null) return undefined;
+    const i = this.#index.get(this.focusId);
+    return i == null ? undefined : this.items[i];
+  }
+
+  #reindex() {
+    this.#index = new Map(this.items.map((it, i) => [it.id, i]));
+  }
+
+  /** Run the current search. `keep` reloads as many items as are already loaded (for live refresh). */
+  async search(keep = false) {
+    const seq = ++this.#searchSeq;
+    this.loading = true;
+    const limit = keep ? Math.max(PAGE, this.items.length) : PAGE;
+    try {
+      const res = await api.search({ query: this.effectiveQuery, folder_id: this.folderId, sort: this.sort, offset: 0, limit });
+      if (seq !== this.#searchSeq) return;
+      this.items = res.items;
+      this.total = res.total;
+      this.#reindex();
+      // Drop selections that are no longer visible.
+      for (const id of [...this.selected]) if (!this.#index.has(id)) this.selected.delete(id);
+      if (this.focusId != null && !this.#index.has(this.focusId)) this.focusId = null;
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      if (seq === this.#searchSeq) this.loading = false;
+    }
+  }
+
+  async loadMore() {
+    if (this.loading || this.items.length >= this.total) return;
+    const seq = this.#searchSeq;
+    this.loading = true;
+    try {
+      const res = await api.search({
+        query: this.effectiveQuery,
+        folder_id: this.folderId,
+        sort: this.sort,
+        offset: this.items.length,
+        limit: PAGE,
+      });
+      if (seq !== this.#searchSeq) return;
+      this.items = [...this.items, ...res.items];
+      this.total = res.total;
+      this.#reindex();
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  patchItem(id: number, patch: Partial<ItemSummary>) {
+    const i = this.#index.get(id);
+    if (i != null) this.items[i] = { ...this.items[i], ...patch };
+  }
+
+  indexOf(id: number): number {
+    return this.#index.get(id) ?? -1;
+  }
+
+  async refreshSidebar() {
+    const [folders, tags, saved, info, jobStats] = await Promise.all([
+      api.listFolders(),
+      api.listTags(),
+      api.listSavedSearches(),
+      api.libraryInfo(),
+      api.jobStats(),
+    ]);
+    this.folders = folders;
+    this.tags = tags;
+    this.saved = saved;
+    this.info = info;
+    this.jobStats = jobStats;
+  }
+
+  async refreshDiscord() {
+    try {
+      this.discord = await api.discordStatus();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async refreshJobs() {
+    this.jobStats = await api.jobStats();
+  }
+
+  async refreshAll() {
+    await Promise.all([this.search(true), this.refreshSidebar()]);
+    this.detailVersion++;
+  }
+
+  // -------------------------------------------------------------- navigation
+
+  setView(v: View) {
+    this.view = v;
+    this.folderId = null;
+    this.search();
+  }
+
+  setFolder(id: number | null) {
+    this.folderId = id;
+    this.view = "all";
+    this.search();
+  }
+
+  setQuery(q: string) {
+    this.query = q;
+    this.search();
+  }
+
+  // -------------------------------------------------------------- selection
+
+  select(id: number, mode: "single" | "toggle" | "range" = "single") {
+    if (mode === "toggle") {
+      if (this.selected.has(id)) this.selected.delete(id);
+      else this.selected.add(id);
+      this.anchor = id;
+    } else if (mode === "range" && this.anchor != null) {
+      const a = this.indexOf(this.anchor);
+      const b = this.indexOf(id);
+      if (a >= 0 && b >= 0) {
+        this.selected.clear();
+        for (let i = Math.min(a, b); i <= Math.max(a, b); i++) this.selected.add(this.items[i].id);
+      }
+    } else {
+      this.selected.clear();
+      this.selected.add(id);
+      this.anchor = id;
+    }
+    this.focusId = id;
+  }
+
+  selectAll() {
+    for (const it of this.items) this.selected.add(it.id);
+  }
+
+  clearSelection() {
+    this.selected.clear();
+    this.anchor = null;
+  }
+
+  /** Items an action should apply to: the selection, or the focused item. */
+  targetIds(id?: number): number[] {
+    if (id != null && !this.selected.has(id)) return [id];
+    if (this.selected.size) return this.selectedIds;
+    return this.focusId != null ? [this.focusId] : [];
+  }
+}
+
+export const store = new AppStore();
+
+// ------------------------------------------------------------------ toasts
+
+export interface PickerState {
+  mode: "add" | "move" | "folder";
+  /** Memes (add/move) or the single folder being moved (folder). */
+  ids: number[];
+}
+
+export interface Toast {
+  id: number;
+  text: string;
+  kind: "info" | "success" | "error";
+  action?: { label: string; run: () => void };
+  ms: number;
+}
+
+export const toasts = $state<Toast[]>([]);
+let toastSeq = 0;
+const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+function dropToast(id: number) {
+  toastTimers.delete(id);
+  const i = toasts.findIndex((t) => t.id === id);
+  if (i >= 0) toasts.splice(i, 1);
+}
+
+/** Toasts with an action (Undo) stay at least 12 s, and don't go away while the pointer is on them. */
+export function toast(text: string, kind: Toast["kind"] = "info", ms = 2600, action?: Toast["action"]) {
+  const id = ++toastSeq;
+  toasts.push({ id, text, kind, action, ms: action ? Math.max(ms, 12000) : kind === "error" ? Math.max(ms, 6000) : ms });
+  holdToast(id, false);
+}
+
+export function holdToast(id: number, hold: boolean) {
+  clearTimeout(toastTimers.get(id));
+  const t = toasts.find((x) => x.id === id);
+  if (!t) return;
+  if (hold) toastTimers.delete(id);
+  else toastTimers.set(id, setTimeout(() => dropToast(id), t.ms));
+}
+
+// ------------------------------------------------------------------ dialogs
+
+export interface DialogState {
+  kind: "prompt" | "confirm";
+  title: string;
+  message?: string;
+  value: string;
+  placeholder?: string;
+  confirmLabel: string;
+  danger: boolean;
+  resolve: (v: string | null) => void;
+}
+
+export const dialog = $state<{ current: DialogState | null }>({ current: null });
+
+export function prompt(title: string, value = "", opts: { placeholder?: string; confirmLabel?: string; message?: string } = {}) {
+  return new Promise<string | null>((resolve) => {
+    dialog.current = {
+      kind: "prompt",
+      title,
+      value,
+      message: opts.message,
+      placeholder: opts.placeholder,
+      confirmLabel: opts.confirmLabel ?? "OK",
+      danger: false,
+      resolve,
+    };
+  });
+}
+
+export function confirm(title: string, message: string, opts: { confirmLabel?: string; danger?: boolean } = {}) {
+  return new Promise<boolean>((resolve) => {
+    dialog.current = {
+      kind: "confirm",
+      title,
+      message,
+      value: "",
+      confirmLabel: opts.confirmLabel ?? "OK",
+      danger: opts.danger ?? false,
+      resolve: (v) => resolve(v !== null),
+    };
+  });
+}
+
+/** Shared action helpers used by the grid, context menu, detail panel and shortcuts. */
+export const actions = {
+  async copyFiles(ids: number[]) {
+    const textOnly = ids.map((id) => store.items[store.indexOf(id)]).filter(Boolean);
+    if (textOnly.length === 1 && textOnly[0].kind === "text") return actions.copyText(textOnly[0].id);
+    try {
+      const n = await api.copyFiles(ids);
+      toast(n === 1 ? "File copied — paste it in Discord" : `${n} files copied`, "success");
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  },
+  async copyDiscordLinks(ids: number[]) {
+    if (!ids.length) return;
+    try {
+      const r = await api.copyDiscordLinks(ids);
+      const parts: string[] = [];
+      if (r.copied) parts.push(r.copied === 1 ? "Discord link copied — paste it in any channel" : `${r.copied} Discord links copied`);
+      if (r.uploading) parts.push(`${r.uploading} not on Discord yet, uploading in the background (try again in a bit)`);
+      if (r.missing) parts.push(`${r.missing} not on Discord (pick a vault channel in Discord settings to upload)`);
+      toast(parts.join(" · "), r.copied ? "success" : "info", 4000);
+      if (r.uploading) store.refreshJobs();
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  },
+  async copyImage(id: number) {
+    try {
+      await api.copyImage(id);
+      toast("Image copied", "success");
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  },
+  async copyText(id: number) {
+    const d = await api.getItem(id);
+    const text = d.text_body || d.ocr_text || d.title;
+    if (!text) return toast("No text to copy", "error");
+    await api.copyText(text);
+    toast("Text copied", "success");
+  },
+  async toggleFavorite(ids: number[]) {
+    if (!ids.length) return;
+    const first = store.items[store.indexOf(ids[0])];
+    const fav = !(first?.favorite ?? false);
+    await api.setFavorite(ids, fav);
+    for (const id of ids) store.patchItem(id, { favorite: fav });
+    store.detailVersion++;
+    if (store.view === "fav") store.search(true);
+  },
+  async addTags(ids: number[]) {
+    if (!ids.length) return;
+    const v = await prompt(ids.length === 1 ? "Add tags" : `Add tags to ${ids.length} memes`, "", {
+      placeholder: "reaction, cat, funny",
+      message: "Separate tags with commas.",
+    });
+    if (!v) return;
+    const tags = v.split(",").map((t) => t.trim()).filter(Boolean);
+    await api.addTags(ids, tags);
+    toast(`Tagged ${ids.length} meme${ids.length > 1 ? "s" : ""}`, "success");
+    await store.refreshAll();
+  },
+  /** Move memes out of the folder being viewed (or out of every folder) into `folderId`. */
+  async moveTo(ids: number[], folderId: number | null) {
+    if (!ids.length) return;
+    const from = store.folderId;
+    if (folderId != null && folderId === from) return;
+    await withUndo(ids, () => api.moveItems(ids, from, folderId), folderId == null
+      ? from == null ? `Took ${count(ids)} out of all folders` : `Took ${count(ids)} out of ${store.folderPath(from)}`
+      : `Moved ${count(ids)} to ${store.folderPath(folderId)}`);
+    if (folderId != null) store.touchRecent(folderId);
+  },
+  /** Also put memes in these folders. The file is stored once whatever the number of folders. */
+  async addToFolders(ids: number[], folderIds: number[]) {
+    if (!ids.length || !folderIds.length) return;
+    const names = folderIds.map((f) => store.folderPath(f)).join(", ");
+    await withUndo(ids, () => api.addToFolders(ids, folderIds), `Added ${count(ids)} to ${names}`);
+    folderIds.forEach((f) => store.touchRecent(f));
+  },
+  async removeFromFolder(ids: number[], folderId: number) {
+    if (!ids.length) return;
+    await withUndo(ids, () => api.removeFromFolders(ids, [folderId]), `Removed ${count(ids)} from ${store.folderPath(folderId)}`);
+  },
+  openPicker(mode: PickerState["mode"], ids: number[]) {
+    if (ids.length) store.picker = { mode, ids };
+  },
+  async remove(ids: number[]) {
+    if (!ids.length) return;
+    const ok = await confirm(
+      ids.length === 1 ? "Delete meme?" : `Delete ${ids.length} memes?`,
+      "They'll be removed from the library (the library copy and thumbnail are deleted). Originals you imported from elsewhere on disk are not touched.",
+      { confirmLabel: "Delete", danger: true },
+    );
+    if (!ok) return;
+    await api.deleteItems(ids);
+    store.clearSelection();
+    toast(`Deleted ${ids.length}`, "success");
+    await store.refreshAll();
+  },
+};
+
+function count(ids: number[]) {
+  return ids.length === 1 ? "1 meme" : `${ids.length} memes`;
+}
+
+/** Run a folder change and offer Undo, which puts every meme back exactly where it was. */
+async function withUndo(ids: number[], change: () => Promise<void>, message: string) {
+  try {
+    const before = await api.itemMemberships(ids);
+    await change();
+    toast(message, "success", 6000, {
+      label: "Undo",
+      run: async () => {
+        await api.setMemberships(ids, before);
+        toast("Undone");
+        await store.refreshAll();
+      },
+    });
+  } catch (e) {
+    toast(String(e), "error");
+  }
+  await store.refreshAll();
+}

@@ -1,0 +1,158 @@
+<script lang="ts">
+  import Icon from "./Icon.svelte";
+  import { store } from "./store.svelte";
+  import type { ItemTag } from "./api";
+
+  let {
+    id,
+    tags,
+    onAdd,
+    onRemove,
+  }: { id: string; tags: ItemTag[]; onAdd: (names: string[]) => void; onRemove: (name: string) => void } = $props();
+
+  let value = $state("");
+  let active = $state(0);
+  let focused = $state(false);
+
+  let suggestions = $derived.by(() => {
+    const v = value.trim().toLowerCase().replace(/^#/, "");
+    if (!v) return [];
+    const have = new Set(tags.map((t) => t.name));
+    return store.tags.filter((t) => t.name.includes(v) && !have.has(t.name)).slice(0, 8);
+  });
+
+  function commit(name?: string) {
+    const raw = name ?? value;
+    const names = raw.split(",").map((s) => s.trim()).filter(Boolean);
+    if (names.length) onAdd(names);
+    value = "";
+    active = 0;
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key === "Enter" || e.key === ",") {
+      e.preventDefault();
+      if (suggestions.length && active > 0) commit(suggestions[active - 1].name);
+      else commit();
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      active = Math.min(suggestions.length, active + 1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      active = Math.max(0, active - 1);
+    } else if (e.key === "Tab" && suggestions.length) {
+      e.preventDefault();
+      commit(suggestions[Math.max(0, active - 1)].name);
+    } else if (e.key === "Backspace" && !value && tags.length) {
+      const last = tags[tags.length - 1];
+      onRemove(last.name);
+    }
+  }
+</script>
+
+<div class="box" class:focused>
+  {#each tags as t (t.name)}
+    <span class="chip">
+      <button class="name" onclick={() => store.setQuery(t.name.includes(" ") ? `tag:"${t.name}"` : `tag:${t.name}`)}>{t.name}</button>
+      <button class="x" title="Remove" onclick={() => onRemove(t.name)}><Icon name="x" size={11} /></button>
+    </span>
+  {/each}
+  <div class="inputwrap">
+    <input
+      {id}
+      type="text"
+      placeholder={tags.length ? "Add…" : "Add tags (Enter or comma)"}
+      bind:value
+      onkeydown={onKey}
+      onfocus={() => (focused = true)}
+      onblur={() => setTimeout(() => (focused = false), 120)}
+      autocomplete="off"
+      spellcheck="false"
+    />
+    {#if focused && suggestions.length}
+      <div class="sugg">
+        {#each suggestions as s, i (s.id)}
+          <button class:active={active === i + 1} onmousedown={(e) => { e.preventDefault(); commit(s.name); }}>
+            {s.name}<span class="faint">{s.count}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .box {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 5px;
+  }
+  .box.focused {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    background: var(--accent-soft);
+    border: 1px solid rgba(168, 85, 247, 0.4);
+    border-radius: 999px;
+    padding: 0 2px 0 8px;
+    font-size: 12px;
+  }
+  .chip button {
+    background: none;
+    border: none;
+    padding: 1px 2px;
+    border-radius: 999px;
+  }
+  .chip .x {
+    opacity: 0.6;
+    padding: 3px;
+  }
+  .chip .x:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.08);
+  }
+  .inputwrap {
+    position: relative;
+    flex: 1;
+    min-width: 90px;
+  }
+  input {
+    width: 100%;
+    border: none !important;
+    background: transparent;
+    box-shadow: none !important;
+    padding: 3px 4px;
+  }
+  .sugg {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    z-index: 20;
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 4px;
+    margin-top: 4px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  }
+  .sugg button {
+    width: 100%;
+    justify-content: space-between;
+    background: transparent;
+    border: none;
+    padding: 4px 8px;
+  }
+  .sugg button.active,
+  .sugg button:hover {
+    background: var(--accent-soft);
+  }
+</style>

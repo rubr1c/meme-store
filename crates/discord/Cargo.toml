@@ -1,0 +1,22 @@
+[package]
+name = "meme-discord"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+meme-core.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+rusqlite.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart", "stream"] }
+futures-util = "0.3"
+flate2 = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
+wiremock = "0.6"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }

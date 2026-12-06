@@ -1,0 +1,69 @@
+# Meme Store
+
+A fast desktop app for your memes (images, GIFs, videos and text) with tags, folders and search. It reads the text inside every meme (OCR) and treats a Discord server as the online copy of your library.
+
+Built with Rust and Tauri 2, with a Svelte UI, SQLite FTS5 search and Windows' built-in OCR.
+
+## Run it
+
+Requirements: Rust (MSVC toolchain), Node 22.12+ or 24+, and **ffmpeg on PATH**. ffmpeg is used for video thumbnails and for reading text in videos.
+
+```powershell
+npm install
+npm run tauri dev       # development
+npm run tauri build     # installer in target/release/bundle/nsis
+```
+
+The library lives in `%APPDATA%\com.memestore.desktop\library` (shared by dev and release builds; the schema is upgraded automatically on start). It holds `library.db`, plus `media/` and `thumbs/`, where files are stored by content hash so duplicates are only stored once.
+
+## Using it
+
+- **Import**: drag files or folders onto the window, or use *Import files* / *Import folder*. Subfolders become library folders. `.txt` files become text memes.
+- **Search**: type words that appear anywhere: in the meme's text, tags, title or filename. Filters:
+  `tag:cat` `tag:react*` `folder:gaming` (includes subfolders) `folder:none` `type:image|gif|video|text` `is:fav` `is:untagged` `is:local` `is:synced` `has:ocr`. Put `-` in front of any word or filter to exclude it, and use `"quotes"` for phrases. Save a search as a *smart folder* with the bookmark icon.
+- **Keys**:
+
+  | Key | Action |
+  | --- | --- |
+  | `Ctrl+C` | Copy file (paste into Discord to attach it, including videos) |
+  | `Ctrl+Shift+C` | Copy image |
+  | `L` | Copy Discord link |
+  | `T` | Add tags |
+  | `F` | Favorite |
+  | `Enter` | Open viewer |
+  | `Del` | Delete |
+  | `/` | Search |
+
+- **Text in images (OCR)**: every new image and video is scanned in the background, and the normal search box finds memes by that text. Tags are only the ones you add yourself. You can fix the text by hand in the detail panel.
+- **Moving memes**: drag selected memes onto a folder in the sidebar. Moving or renaming folders never affects Discord links.
+
+## Discord
+
+1. In the [Developer Portal](https://discord.com/developers/applications), create an application. Under **Bot**, turn on **Message Content Intent** and copy the token.
+2. In the app, click **Discord**, paste the token and click *Invite to a server*. The token is stored in Windows Credential Manager.
+3. Pick the server and the channels to import, and optionally a private **vault channel**.
+
+What happens next:
+
+- **Import**: each channel's history is imported once, 100 messages at a time, and progress is saved after every page. If you close the app, it continues where it stopped.
+- **Downloads**: downloads are queued jobs. A failed download is retried with growing delays (2 s, 4 s, 8 s … up to 30 min) and moves to the back of the queue. Rate limits are respected.
+  - Files over 25 MB download one at a time after everything else. *Skip files bigger than N MB* leaves huge files on Discord until you click *Download them anyway*.
+  - Expired Discord links are refreshed automatically and don't count as failures.
+  - The *Jobs* panel lists downloads that gave up, with *Retry*.
+- **New posts** (optional): tick *Keep checking these channels* to pick up new posts every 2 minutes while the app is open.
+- **Vault uploads**: memes you add locally are uploaded one at a time to the vault channel, so every meme has a Discord copy. Files over the server's upload limit stay local.
+- **Backups**: your library database (tags, folders, text in images, Discord links) is backed up to the vault channel daily and after big changes; the last 5 are kept. Meme files are already on Discord. On a new PC: connect the bot, pick the same server and vault, then *Restore…*; missing files are downloaded again from Discord.
+- **Copy Discord link**: copies a working link to the meme with no upload. Expired links are refreshed through Discord's `attachments/refresh-urls` endpoint first. *Copy message link* (in the detail panel) gives a link that never expires.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `crates/core` | SQLite schema and migrations, content-addressed storage, search, persistent job queue |
+| `crates/media` | Thumbnails, perceptual hashes, ffmpeg probing and frames |
+| `crates/ocr` | `OcrEngine` trait, Windows OCR engine |
+| `crates/discord` | REST client (rate limits), history import, downloads, uploads, link refresh, backups |
+| `src-tauri` | Tauri app: commands, background workers, clipboard, Discord sync loop |
+| `ui` | Svelte UI. `ui/mock/` is a dev-only harness: open `http://localhost:1420/mock/` after `npm run dev` to work on the UI without the backend |
+
+Tests: `cargo test --workspace`. The Discord tests run against a mock HTTP server and cover 429s, expired links, deleted messages, partial downloads and resuming. The OCR pipeline test reads real meme fixtures.

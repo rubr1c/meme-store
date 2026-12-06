@@ -1,0 +1,100 @@
+<script lang="ts">
+  import Icon from "./Icon.svelte";
+  import { store, actions, VIEWS } from "./store.svelte";
+
+  // Where you are: the folder path (each part clickable) or the view name.
+  let crumbs = $derived.by(() => {
+    if (store.folderId == null) return [];
+    const out: { id: number; name: string }[] = [];
+    let cur = store.folderById.get(store.folderId);
+    for (let guard = 0; cur && guard < 32; guard++) {
+      out.unshift({ id: cur.id, name: cur.name });
+      cur = cur.parent_id == null ? undefined : store.folderById.get(cur.parent_id);
+    }
+    return out;
+  });
+  let viewName = $derived(VIEWS.find((v) => v.id === store.view)?.label ?? "All memes");
+  let n = $derived(store.selected.size);
+</script>
+
+<div class="bar">
+  <div class="where">
+    {#if crumbs.length}
+      <button class="ghost crumb" onclick={() => store.setView("all")}>All</button>
+      {#each crumbs as c, i (c.id)}
+        <span class="sep">›</span>
+        <button class="ghost crumb" class:last={i === crumbs.length - 1} onclick={() => store.setFolder(c.id)}>
+          {#if i === crumbs.length - 1}<Icon name="folder" size={13} />{/if}{c.name}
+        </button>
+      {/each}
+    {:else}
+      <span class="crumb last">{viewName}</span>
+    {/if}
+    <span class="faint count">{store.total.toLocaleString()}</span>
+  </div>
+  {#if n > 0}
+    <div class="sel">
+      <span>{n} selected</span>
+      <button onclick={() => actions.openPicker("move", store.selectedIds)} title="Move to another folder (M)"><Icon name="folder" size={13} />Move</button>
+      <button onclick={() => actions.openPicker("add", store.selectedIds)} title="Also put in other folders, one copy of the file (A)"><Icon name="folder-plus" size={13} />Add to</button>
+      {#if store.folderId != null}
+        <button onclick={() => actions.removeFromFolder(store.selectedIds, store.folderId!)} title="Take out of this folder only"><Icon name="x" size={13} />Remove</button>
+      {/if}
+      <button class="ghost" onclick={() => store.clearSelection()} title="Clear selection (Esc)">Clear</button>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    height: 38px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-1);
+    flex: none;
+  }
+  .where {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .crumb {
+    padding: 3px 6px;
+    font-size: 13px;
+    color: var(--text-2);
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .crumb.last {
+    color: var(--text);
+    font-weight: 600;
+  }
+  span.crumb {
+    padding: 3px 0;
+  }
+  .sep {
+    color: var(--text-3);
+  }
+  .count {
+    font-size: 12px;
+    margin-left: 8px;
+  }
+  .sel {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    flex: none;
+  }
+  .sel button {
+    padding: 3px 9px;
+    font-size: 12px;
+    gap: 5px;
+  }
+</style>

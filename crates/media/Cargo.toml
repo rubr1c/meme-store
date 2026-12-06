@@ -1,0 +1,15 @@
+[package]
+name = "meme-media"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+image_hasher.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

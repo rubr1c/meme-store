@@ -1,0 +1,32 @@
+[package]
+name = "meme-store"
+edition.workspace = true
+version.workspace = true
+
+[lib]
+name = "meme_store_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+meme-core.workspace = true
+meme-media.workspace = true
+meme-ocr.workspace = true
+meme-discord.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+walkdir.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+image.workspace = true
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+arboard = "3"
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(windows)'.dependencies]
+clipboard-win = "5"

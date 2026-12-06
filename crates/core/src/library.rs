@@ -1,0 +1,996 @@
+use crate::models::*;
+use crate::search::{self, SearchRequest};
+use crate::storage::{Storage, Stored};
+use crate::{db, fts, jobs, now_ms, tags};
+use anyhow::{anyhow, bail, Result};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+/// The whole meme library: one SQLite database plus the content-addressed file store.
+pub struct Library {
+    pub storage: Storage,
+    conn: Mutex<Connection>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AddOptions {
+    pub folder_id: Option<i64>,
+    pub tags: Vec<String>,
+    pub tag_source: Option<&'static str>,
+    /// Original timestamp (file mtime, Discord post time). Defaults to now.
+    pub created_at: Option<i64>,
+    pub source_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AddOutcome {
+    pub item_id: i64,
+    /// False when the same file was already in the library.
+    pub created: bool,
+    pub kind: Kind,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchResult {
+    pub items: Vec<ItemSummary>,
+    pub total: i64,
+}
+
+const SUMMARY_COLS: &str = "i.id, i.kind, i.hash, i.ext, i.width, i.height, i.duration_ms, i.title, i.source_name,
+    i.favorite, i.has_thumb, substr(i.text_body, 1, 280),
+    EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = i.id)";
+
+impl Library {
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
+        let root = root.into();
+        let storage = Storage::new(&root)?;
+        storage.clean_tmp();
+        let conn = db::open(&root.join("library.db"))?;
+        jobs::reset_running(&conn)?;
+        Ok(Self { storage, conn: Mutex::new(conn) })
+    }
+
+    pub fn root(&self) -> &Path {
+        self.storage.root()
+    }
+
+    // ------------------------------------------------------------- backup / restore
+
+    /// Grows by one on every change worth backing up (items, tags, folders, text, Discord links).
+    pub fn change_counter(&self) -> Result<i64> {
+        Ok(self.conn().query_row("SELECT n FROM change_counter WHERE id = 1", [], |r| r.get(0))?)
+    }
+
+    /// Write a consistent, compacted copy of the database to `dest`.
+    pub fn snapshot_db(&self, dest: &Path) -> Result<()> {
+        let _ = std::fs::remove_file(dest);
+        if let Some(p) = dest.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        self.conn().execute("VACUUM INTO ?1", [dest.to_string_lossy()])?;
+        Ok(())
+    }
+
+    /// Replace this library's database with the backup at `src` (upgraded to the current
+    /// schema first). Media files are left alone; see [`Library::items_missing_files`].
+    pub fn restore_db(&self, src: &Path) -> Result<()> {
+        // Opening runs the migrations on the copy and refuses one from a newer app version.
+        drop(db::open_no_backup(src)?);
+        let src_conn = Connection::open(src)?;
+        let mut conn = self.conn();
+        {
+            let backup = rusqlite::backup::Backup::new(&src_conn, &mut conn)?;
+            backup.run_to_completion(2000, std::time::Duration::ZERO, None)?;
+        }
+        jobs::reset_running(&conn)?;
+        Ok(())
+    }
+
+    /// Items whose file isn't on this computer (e.g. after restoring on a new PC).
+    pub fn items_missing_files(&self) -> Result<Vec<i64>> {
+        let rows: Vec<(i64, String, String)> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare("SELECT id, hash, ext FROM items WHERE hash IS NOT NULL")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        Ok(rows.into_iter().filter(|(_, h, e)| !self.storage.media_path(h, e).exists()).map(|(id, _, _)| id).collect())
+    }
+
+    /// Lock the database. Keep the guard short-lived; never hold it across slow work.
+    pub fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // ---------------------------------------------------------------- adding
+
+    /// Copy a file into the library (or reuse the existing copy) and register it.
+    pub fn add_file(&self, src: &Path, opts: &AddOptions) -> Result<AddOutcome> {
+        let stored = self.storage.ingest_copy(src)?;
+        let mut opts = opts.clone();
+        if opts.source_name.is_none() {
+            opts.source_name = src.file_name().map(|n| n.to_string_lossy().into_owned());
+        }
+        if opts.created_at.is_none() {
+            opts.created_at = std::fs::metadata(src)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64);
+        }
+        self.register_stored(&stored, &opts)
+    }
+
+    /// Register a file that is already in the store (e.g. a finished download).
+    pub fn register_stored(&self, stored: &Stored, opts: &AddOptions) -> Result<AddOutcome> {
+        let (width, height) = match stored.kind {
+            Kind::Image | Kind::Gif => imagesize::size(&stored.path)
+                .map(|s| (Some(s.width as i64), Some(s.height as i64)))
+                .unwrap_or((None, None)),
+            _ => (None, None),
+        };
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let existing: Option<(i64, String)> = tx
+            .query_row("SELECT id, kind FROM items WHERE hash = ?1", [&stored.hash], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        let (item_id, created, kind) = match existing {
+            Some((id, kind)) => {
+                // Already organised memes stay where the user put them.
+                if let Some(folder) = opts.folder_id {
+                    tx.execute(
+                        "INSERT INTO item_folders(item_id, folder_id, added_at) SELECT ?1, ?2, ?3
+                         WHERE NOT EXISTS (SELECT 1 FROM item_folders WHERE item_id = ?1)",
+                        params![id, folder, now_ms()],
+                    )?;
+                }
+                // An earlier occurrence (e.g. older Discord post) keeps the oldest timestamp.
+                if let Some(ts) = opts.created_at {
+                    tx.execute("UPDATE items SET created_at = MIN(created_at, ?2) WHERE id = ?1", params![id, ts])?;
+                }
+                (id, false, Kind::parse(&kind).unwrap_or(stored.kind))
+            }
+            None => {
+                let now = now_ms();
+                tx.execute(
+                    "INSERT INTO items(kind, hash, ext, size, width, height, source_name, created_at, added_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        stored.kind.as_str(),
+                        stored.hash,
+                        stored.ext,
+                        stored.size,
+                        width,
+                        height,
+                        opts.source_name.clone().unwrap_or_default(),
+                        opts.created_at.unwrap_or(now),
+                        now
+                    ],
+                )?;
+                let id = tx.last_insert_rowid();
+                if let Some(folder) = opts.folder_id {
+                    tx.execute("INSERT INTO item_folders(item_id, folder_id, added_at) VALUES (?1, ?2, ?3)", params![id, folder, now])?;
+                }
+                jobs::enqueue(&tx, jobs::THUMB, Some(id), serde_json::Value::Null)?;
+                jobs::enqueue(&tx, jobs::OCR, Some(id), serde_json::Value::Null)?;
+                (id, true, stored.kind)
+            }
+        };
+        add_tags_tx(&tx, &[item_id], &opts.tags, opts.tag_source.unwrap_or("manual"))?;
+        fts::reindex_item(&tx, item_id)?;
+        tx.commit()?;
+        Ok(AddOutcome { item_id, created, kind })
+    }
+
+    pub fn add_text(&self, title: &str, body: &str, folder_id: Option<i64>, tag_names: &[String]) -> Result<i64> {
+        if body.trim().is_empty() {
+            bail!("text is empty");
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        tx.execute(
+            "INSERT INTO items(kind, title, text_body, created_at, added_at) VALUES ('text', ?1, ?2, ?3, ?3)",
+            params![title.trim(), body, now],
+        )?;
+        let id = tx.last_insert_rowid();
+        if let Some(folder) = folder_id {
+            tx.execute("INSERT INTO item_folders(item_id, folder_id, added_at) VALUES (?1, ?2, ?3)", params![id, folder, now])?;
+        }
+        add_tags_tx(&tx, &[id], tag_names, "manual")?;
+        fts::reindex_item(&tx, id)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    // ---------------------------------------------------------------- reading
+
+    pub fn search(&self, req: &SearchRequest) -> Result<SearchResult> {
+        let built = search::build(req);
+        let limit = req.limit.unwrap_or(200).clamp(1, 5000);
+        let conn = self.conn();
+
+        let (from, mut params) = if let Some(m) = &built.fts_match {
+            (
+                "items i JOIN items_fts ON items_fts.rowid = i.id AND items_fts MATCH ?".to_string(),
+                vec![rusqlite::types::Value::Text(m.clone())],
+            )
+        } else {
+            ("items i".to_string(), vec![])
+        };
+        params.extend(built.params.iter().cloned());
+
+        let count_sql = format!("SELECT COUNT(*) FROM {from} WHERE {}", built.where_sql);
+        let total: i64 = conn.query_row(&count_sql, params_from_iter(params.iter()), |r| r.get(0))?;
+
+        let sql = format!(
+            "SELECT {SUMMARY_COLS} FROM {from} WHERE {} ORDER BY {} LIMIT {limit} OFFSET {}",
+            built.where_sql,
+            built.order_sql,
+            req.offset.max(0)
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let items = stmt
+            .query_map(params_from_iter(params.iter()), |r| self.summary_from_row(r))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(SearchResult { items, total })
+    }
+
+    fn summary_from_row(&self, r: &Row) -> rusqlite::Result<ItemSummary> {
+        let kind: String = r.get(1)?;
+        let kind = Kind::parse(&kind).unwrap_or(Kind::Image);
+        let hash: Option<String> = r.get(2)?;
+        let ext: String = r.get(3)?;
+        let has_thumb: bool = r.get(10)?;
+        let media_path = hash
+            .as_deref()
+            .map(|h| self.storage.media_path(h, &ext).to_string_lossy().into_owned());
+        let thumb_path = match (&hash, has_thumb) {
+            (Some(h), true) => Some(self.storage.thumb_path(h).to_string_lossy().into_owned()),
+            _ => None,
+        };
+        Ok(ItemSummary {
+            id: r.get(0)?,
+            kind,
+            ext,
+            width: r.get(4)?,
+            height: r.get(5)?,
+            duration_ms: r.get(6)?,
+            title: r.get(7)?,
+            source_name: r.get(8)?,
+            favorite: r.get(9)?,
+            media_path,
+            thumb_path,
+            text_preview: r.get(11)?,
+            on_discord: r.get(12)?,
+        })
+    }
+
+    pub fn get_item(&self, id: i64) -> Result<ItemDetail> {
+        let conn = self.conn();
+        let (summary, hash, size, note, text_body, created_at, added_at) = conn
+            .query_row(
+                &format!(
+                    "SELECT {SUMMARY_COLS}, i.size, i.note, i.text_body, i.created_at, i.added_at
+                     FROM items i WHERE i.id = ?1"
+                ),
+                [id],
+                |r| {
+                    Ok((
+                        self.summary_from_row(r)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, i64>(13)?,
+                        r.get::<_, String>(14)?,
+                        r.get::<_, String>(15)?,
+                        r.get::<_, i64>(16)?,
+                        r.get::<_, i64>(17)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| anyhow!("item {id} not found"))?;
+
+        let tags = {
+            let mut stmt = conn.prepare(
+                "SELECT t.name, it.source FROM item_tags it JOIN tags t ON t.id = it.tag_id
+                 WHERE it.item_id = ?1 ORDER BY it.source = 'ocr', t.name",
+            )?;
+            let rows = stmt.query_map([id], |r| Ok(ItemTag { name: r.get(0)?, source: r.get(1)? }))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let ocr_text: Option<String> =
+            conn.query_row("SELECT text FROM ocr WHERE item_id = ?1", [id], |r| r.get(0)).optional()?;
+        let discord = discord_refs_for(&conn, id)?;
+        let folder_ids: Vec<i64> = {
+            let mut stmt = conn.prepare("SELECT folder_id FROM item_folders WHERE item_id = ?1 ORDER BY added_at")?;
+            let rows = stmt.query_map([id], |r| r.get(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let mut folders = Vec::new();
+        for fid in folder_ids {
+            let path = folder_path(&conn, Some(fid))?;
+            if let Some(last) = path.last() {
+                folders.push(ItemFolder {
+                    id: fid,
+                    name: last.name.clone(),
+                    path: path.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(" › "),
+                });
+            }
+        }
+
+        Ok(ItemDetail {
+            summary,
+            hash,
+            size,
+            note,
+            text_body,
+            folders,
+            tags,
+            ocr_text,
+            discord,
+            created_at,
+            added_at,
+        })
+    }
+
+    /// Absolute path of an item's media file (None for text items).
+    pub fn media_path(&self, id: i64) -> Result<Option<(PathBuf, Kind)>> {
+        let conn = self.conn();
+        let row: (String, Option<String>, String) = conn.query_row(
+            "SELECT kind, hash, ext FROM items WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let kind = Kind::parse(&row.0).unwrap_or(Kind::Image);
+        Ok(row.1.map(|h| (self.storage.media_path(&h, &row.2), kind)))
+    }
+
+    pub fn stats(&self) -> Result<LibraryStats> {
+        let conn = self.conn();
+        Ok(conn.query_row(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(kind = 'image'), 0), COALESCE(SUM(kind = 'gif'), 0),
+                    COALESCE(SUM(kind = 'video'), 0), COALESCE(SUM(kind = 'text'), 0),
+                    COALESCE(SUM(favorite), 0),
+                    COALESCE(SUM(NOT EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id = items.id)), 0),
+                    COALESCE(SUM(NOT EXISTS (SELECT 1 FROM item_folders m WHERE m.item_id = items.id)), 0),
+                    COALESCE(SUM(EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = items.id)), 0),
+                    COALESCE(SUM(size), 0)
+             FROM items",
+            [],
+            |r| {
+                Ok(LibraryStats {
+                    items: r.get(0)?,
+                    images: r.get(1)?,
+                    gifs: r.get(2)?,
+                    videos: r.get(3)?,
+                    texts: r.get(4)?,
+                    favorites: r.get(5)?,
+                    untagged: r.get(6)?,
+                    unfiled: r.get(7)?,
+                    on_discord: r.get(8)?,
+                    bytes: r.get(9)?,
+                })
+            },
+        )?)
+    }
+
+    // ---------------------------------------------------------------- editing
+
+    pub fn update_item(&self, id: i64, patch: &ItemPatch) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if let Some(t) = &patch.title {
+            tx.execute("UPDATE items SET title = ?2 WHERE id = ?1", params![id, t.trim()])?;
+        }
+        if let Some(n) = &patch.note {
+            tx.execute("UPDATE items SET note = ?2 WHERE id = ?1", params![id, n])?;
+        }
+        if let Some(b) = &patch.text_body {
+            tx.execute("UPDATE items SET text_body = ?2 WHERE id = ?1", params![id, b])?;
+        }
+        if let Some(f) = patch.favorite {
+            tx.execute("UPDATE items SET favorite = ?2 WHERE id = ?1", params![id, f])?;
+        }
+        fts::reindex_item(&tx, id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_favorite(&self, ids: &[i64], favorite: bool) -> Result<()> {
+        let conn = self.conn();
+        for id in ids {
+            conn.execute("UPDATE items SET favorite = ?2 WHERE id = ?1", params![id, favorite])?;
+        }
+        Ok(())
+    }
+
+    pub fn add_tags(&self, ids: &[i64], names: &[String], source: &str) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        add_tags_tx(&tx, ids, names, source)?;
+        for id in ids {
+            fts::reindex_item(&tx, *id)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn remove_tags(&self, ids: &[i64], names: &[String]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        for id in ids {
+            for name in names.iter().filter_map(|n| tags::normalize(n)) {
+                tx.execute(
+                    "DELETE FROM item_tags WHERE item_id = ?1 AND tag_id = (SELECT id FROM tags WHERE name = ?2)",
+                    params![id, name],
+                )?;
+            }
+            fts::reindex_item(&tx, *id)?;
+        }
+        prune_tags(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Replace OCR text and OCR-sourced tags for an item (manual tags are untouched).
+    pub fn set_ocr(&self, id: i64, text: &str, engine: &str, confidence: Option<f32>) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO ocr(item_id, text, engine, confidence, done_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(item_id) DO UPDATE SET text = excluded.text, engine = excluded.engine,
+               confidence = excluded.confidence, done_at = excluded.done_at",
+            params![id, text, engine, confidence, now_ms()],
+        )?;
+        fts::reindex_item(&tx, id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Move memes out of `from` (that folder and its subfolders; every folder when None) and
+    /// into `to` (None = take them out, leaving them unfiled if nothing else holds them).
+    pub fn move_items(&self, ids: &[i64], from: Option<i64>, to: Option<i64>) -> Result<()> {
+        if from.is_some() && from == to {
+            return Ok(());
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        for id in ids {
+            match from {
+                Some(f) => tx.execute(
+                    &format!("DELETE FROM item_folders WHERE item_id = ?1 AND folder_id IN ({SUBTREE})"),
+                    params![id, f],
+                )?,
+                None => tx.execute("DELETE FROM item_folders WHERE item_id = ?1", [id])?,
+            };
+            if let Some(t) = to {
+                tx.execute("INSERT OR IGNORE INTO item_folders(item_id, folder_id, added_at) VALUES (?1, ?2, ?3)", params![id, t, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Put memes into these folders as well. Nothing is copied: one file, many folders.
+    pub fn add_to_folders(&self, ids: &[i64], folder_ids: &[i64]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        for id in ids {
+            for f in folder_ids {
+                tx.execute("INSERT OR IGNORE INTO item_folders(item_id, folder_id, added_at) VALUES (?1, ?2, ?3)", params![id, f, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Take memes out of these folders (exactly these, not subfolders).
+    pub fn remove_from_folders(&self, ids: &[i64], folder_ids: &[i64]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        for id in ids {
+            for f in folder_ids {
+                tx.execute("DELETE FROM item_folders WHERE item_id = ?1 AND folder_id = ?2", params![id, f])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// (item, folder) pairs for these memes, e.g. to undo a move.
+    pub fn memberships(&self, ids: &[i64]) -> Result<Vec<(i64, i64)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT item_id, folder_id FROM item_folders WHERE item_id = ?1")?;
+        let mut out = Vec::new();
+        for id in ids {
+            let rows = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Replace the folders of these memes with exactly `pairs` (undo of a move).
+    pub fn set_memberships(&self, ids: &[i64], pairs: &[(i64, i64)]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        for id in ids {
+            tx.execute("DELETE FROM item_folders WHERE item_id = ?1", [id])?;
+        }
+        for (item, folder) in pairs.iter().filter(|(i, _)| ids.contains(i)) {
+            tx.execute(
+                "INSERT OR IGNORE INTO item_folders(item_id, folder_id, added_at)
+                 SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM folders WHERE id = ?2)",
+                params![item, folder, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// For each folder holding any of these memes: how many of them it holds.
+    pub fn folder_counts_for(&self, ids: &[i64]) -> Result<Vec<(i64, i64)>> {
+        let mut counts = std::collections::HashMap::<i64, i64>::new();
+        for (_, f) in self.memberships(ids)? {
+            *counts.entry(f).or_default() += 1;
+        }
+        Ok(counts.into_iter().collect())
+    }
+
+    /// Delete items from the library (their stored copies and thumbnails too).
+    pub fn delete_items(&self, ids: &[i64]) -> Result<usize> {
+        let mut removed: Vec<(String, String)> = Vec::new();
+        {
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            for id in ids {
+                let row: Option<(Option<String>, String)> = tx
+                    .query_row("SELECT hash, ext FROM items WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                tx.execute("DELETE FROM items_fts WHERE rowid = ?1", [id])?;
+                tx.execute("DELETE FROM items WHERE id = ?1", [id])?;
+                if let Some((Some(h), ext)) = row {
+                    removed.push((h, ext));
+                }
+            }
+            prune_tags(&tx)?;
+            tx.commit()?;
+        }
+        for (h, ext) in &removed {
+            self.storage.remove(h, ext);
+        }
+        Ok(ids.len())
+    }
+
+    pub fn mark_thumb(&self, id: i64, has_thumb: bool) -> Result<()> {
+        self.conn().execute("UPDATE items SET has_thumb = ?2 WHERE id = ?1", params![id, has_thumb])?;
+        Ok(())
+    }
+
+    pub fn set_media_info(&self, id: i64, width: Option<i64>, height: Option<i64>, duration_ms: Option<i64>) -> Result<()> {
+        self.conn().execute(
+            "UPDATE items SET width = COALESCE(?2, width), height = COALESCE(?3, height),
+             duration_ms = COALESCE(?4, duration_ms) WHERE id = ?1",
+            params![id, width, height, duration_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_phash(&self, id: i64, phash: i64) -> Result<()> {
+        self.conn().execute("UPDATE items SET phash = ?2 WHERE id = ?1", params![id, phash])?;
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- folders
+
+    pub fn list_folders(&self) -> Result<Vec<Folder>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT f.id, f.parent_id, f.name, (SELECT COUNT(*) FROM item_folders m WHERE m.folder_id = f.id)
+             FROM folders f ORDER BY f.name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Folder { id: r.get(0)?, parent_id: r.get(1)?, name: r.get(2)?, count: r.get(3)? })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn create_folder(&self, name: &str, parent_id: Option<i64>) -> Result<i64> {
+        let name = clean_name(name)?;
+        let conn = self.conn();
+        if let Some(id) = find_folder(&conn, &name, parent_id)? {
+            return Ok(id);
+        }
+        conn.execute(
+            "INSERT INTO folders(parent_id, name, created_at) VALUES (?1, ?2, ?3)",
+            params![parent_id, name, now_ms()],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// Find or create a nested folder path like `["discord", "memes-channel"]`.
+    pub fn ensure_folder_path(&self, path: &[&str]) -> Result<Option<i64>> {
+        let mut parent = None;
+        for name in path {
+            parent = Some(self.create_folder(name, parent)?);
+        }
+        Ok(parent)
+    }
+
+    pub fn rename_folder(&self, id: i64, name: &str) -> Result<()> {
+        let name = clean_name(name)?;
+        self.conn().execute("UPDATE folders SET name = ?2 WHERE id = ?1", params![id, name])?;
+        Ok(())
+    }
+
+    pub fn move_folder(&self, id: i64, new_parent: Option<i64>) -> Result<()> {
+        let conn = self.conn();
+        if let Some(p) = new_parent {
+            // Refuse to move a folder into itself or one of its descendants.
+            let is_descendant: bool = conn.query_row(
+                "WITH RECURSIVE sub(id) AS (SELECT ?1 UNION ALL SELECT f.id FROM folders f JOIN sub ON f.parent_id = sub.id)
+                 SELECT EXISTS (SELECT 1 FROM sub WHERE id = ?2)",
+                params![id, p],
+                |r| r.get(0),
+            )?;
+            if is_descendant {
+                bail!("can't move a folder into itself");
+            }
+        }
+        conn.execute("UPDATE folders SET parent_id = ?2 WHERE id = ?1", params![id, new_parent])?;
+        Ok(())
+    }
+
+    /// Delete a folder. Its items and subfolders move up to the parent folder.
+    pub fn delete_folder(&self, id: i64) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let parent: Option<i64> = tx.query_row("SELECT parent_id FROM folders WHERE id = ?1", [id], |r| r.get(0))?;
+        if let Some(p) = parent {
+            tx.execute(
+                "INSERT OR IGNORE INTO item_folders(item_id, folder_id, added_at)
+                 SELECT item_id, ?2, added_at FROM item_folders WHERE folder_id = ?1",
+                params![id, p],
+            )?;
+        }
+        tx.execute("DELETE FROM item_folders WHERE folder_id = ?1", [id])?;
+        tx.execute("UPDATE folders SET parent_id = ?2 WHERE parent_id = ?1", params![id, parent])?;
+        tx.execute("DELETE FROM folders WHERE id = ?1", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- tags
+
+    pub fn list_tags(&self) -> Result<Vec<TagCount>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT t.id, t.name, COUNT(it.item_id) FROM tags t LEFT JOIN item_tags it ON it.tag_id = t.id
+             GROUP BY t.id ORDER BY COUNT(it.item_id) DESC, t.name",
+        )?;
+        let rows = stmt.query_map([], |r| Ok(TagCount { id: r.get(0)?, name: r.get(1)?, count: r.get(2)? }))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Rename a tag; if the new name exists the two tags are merged.
+    pub fn rename_tag(&self, id: i64, new_name: &str) -> Result<()> {
+        let name = tags::normalize(new_name).ok_or_else(|| anyhow!("empty tag"))?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let affected: Vec<i64> = {
+            let mut s = tx.prepare("SELECT item_id FROM item_tags WHERE tag_id = ?1")?;
+            let rows = s.query_map([id], |r| r.get(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let other: Option<i64> =
+            tx.query_row("SELECT id FROM tags WHERE name = ?1 AND id != ?2", params![name, id], |r| r.get(0)).optional()?;
+        match other {
+            Some(target) => {
+                tx.execute(
+                    "INSERT OR IGNORE INTO item_tags(item_id, tag_id, source) SELECT item_id, ?2, source FROM item_tags WHERE tag_id = ?1",
+                    params![id, target],
+                )?;
+                tx.execute("DELETE FROM tags WHERE id = ?1", [id])?;
+            }
+            None => {
+                tx.execute("UPDATE tags SET name = ?2 WHERE id = ?1", params![id, name])?;
+            }
+        }
+        for item in affected {
+            fts::reindex_item(&tx, item)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_tag(&self, id: i64) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let affected: Vec<i64> = {
+            let mut s = tx.prepare("SELECT item_id FROM item_tags WHERE tag_id = ?1")?;
+            let rows = s.query_map([id], |r| r.get(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        tx.execute("DELETE FROM tags WHERE id = ?1", [id])?;
+        for item in affected {
+            fts::reindex_item(&tx, item)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- saved searches & settings
+
+    pub fn list_saved_searches(&self) -> Result<Vec<SavedSearch>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT id, name, query FROM saved_searches ORDER BY name COLLATE NOCASE")?;
+        let rows = stmt.query_map([], |r| Ok(SavedSearch { id: r.get(0)?, name: r.get(1)?, query: r.get(2)? }))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn save_search(&self, name: &str, query: &str) -> Result<i64> {
+        let name = clean_name(name)?;
+        let conn = self.conn();
+        conn.execute("INSERT INTO saved_searches(name, query) VALUES (?1, ?2)", params![name, query])?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn delete_saved_search(&self, id: i64) -> Result<()> {
+        self.conn().execute("DELETE FROM saved_searches WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.conn().query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO settings(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+}
+
+// -------------------------------------------------------------------- helpers
+
+fn clean_name(name: &str) -> Result<String> {
+    let n = name.trim();
+    if n.is_empty() {
+        bail!("name can't be empty");
+    }
+    Ok(n.chars().take(120).collect())
+}
+
+fn find_folder(conn: &Connection, name: &str, parent: Option<i64>) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM folders WHERE name = ?1 COLLATE NOCASE AND parent_id IS ?2",
+            params![name, parent],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// A folder and all folders below it; `?2` is the folder id.
+const SUBTREE: &str = "WITH RECURSIVE sub(id) AS (SELECT ?2 UNION ALL SELECT f.id FROM folders f JOIN sub ON f.parent_id = sub.id) SELECT id FROM sub";
+
+fn folder_path(conn: &Connection, mut folder: Option<i64>) -> Result<Vec<FolderRef>> {
+    let mut path = Vec::new();
+    while let Some(id) = folder {
+        let row: Option<(String, Option<i64>)> = conn
+            .query_row("SELECT name, parent_id FROM folders WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((name, parent)) = row else { break };
+        path.push(FolderRef { id, name });
+        folder = parent;
+        if path.len() > 64 {
+            break;
+        }
+    }
+    path.reverse();
+    Ok(path)
+}
+
+fn add_tags_tx(conn: &Connection, ids: &[i64], names: &[String], source: &str) -> Result<()> {
+    for name in names.iter().filter_map(|n| tags::normalize(n)) {
+        conn.execute("INSERT OR IGNORE INTO tags(name) VALUES (?1)", [&name])?;
+        let tag_id: i64 = conn.query_row("SELECT id FROM tags WHERE name = ?1", [&name], |r| r.get(0))?;
+        for id in ids {
+            // A manual tag wins over an automatic one with the same name.
+            conn.execute(
+                "INSERT INTO item_tags(item_id, tag_id, source) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(item_id, tag_id) DO UPDATE SET source = CASE WHEN excluded.source = 'manual' THEN 'manual' ELSE item_tags.source END",
+                params![id, tag_id, source],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn prune_tags(conn: &Connection) -> Result<()> {
+    conn.execute("DELETE FROM tags WHERE NOT EXISTS (SELECT 1 FROM item_tags it WHERE it.tag_id = tags.id)", [])?;
+    Ok(())
+}
+
+pub fn discord_refs_for(conn: &Connection, item_id: i64) -> Result<Vec<DiscordRef>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, guild_id, channel_id, message_id, attachment_id, filename, cdn_url, url_expires_at, origin, posted_at
+         FROM discord_refs WHERE item_id = ?1 ORDER BY origin = 'uploaded' DESC, posted_at ASC",
+    )?;
+    let rows = stmt.query_map([item_id], |r| {
+        Ok(DiscordRef {
+            id: r.get(0)?,
+            guild_id: r.get(1)?,
+            channel_id: r.get(2)?,
+            message_id: r.get(3)?,
+            attachment_id: r.get(4)?,
+            filename: r.get(5)?,
+            cdn_url: r.get(6)?,
+            url_expires_at: r.get(7)?,
+            origin: r.get(8)?,
+            posted_at: r.get(9)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::Sort;
+
+    fn lib() -> (tempfile::TempDir, Library) {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path().join("lib")).unwrap();
+        (dir, lib)
+    }
+
+    fn q(lib: &Library, query: &str) -> Vec<i64> {
+        lib.search(&SearchRequest { query: query.into(), sort: Sort::Oldest, ..Default::default() })
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|i| i.id)
+            .collect()
+    }
+
+    #[test]
+    fn search_text_tags_folders_and_ocr() {
+        let (_d, lib) = lib();
+        let gaming = lib.create_folder("Gaming", None).unwrap();
+        let mc = lib.create_folder("Minecraft", Some(gaming)).unwrap();
+        let a = lib.add_text("Navy seal", "What the heck did you just say about me", Some(mc), &["copypasta".into()]).unwrap();
+        let b = lib.add_text("", "ok", None, &["Reaction".into(), "#short".into()]).unwrap();
+        let c = lib.add_text("crying", "sad hamster", Some(gaming), &[]).unwrap();
+        lib.set_ocr(c, "WHEN THE CODE COMPILES", "test", None).unwrap();
+
+        assert_eq!(q(&lib, ""), vec![a, b, c]);
+        assert_eq!(q(&lib, "heck"), vec![a]);
+        assert_eq!(q(&lib, "HECK say"), vec![a]);
+        assert_eq!(q(&lib, "\"just say\""), vec![a]);
+        assert_eq!(q(&lib, "ok"), vec![b], "short words use LIKE");
+        assert_eq!(q(&lib, "tag:reaction"), vec![b]);
+        assert_eq!(q(&lib, "tag:react*"), vec![b]);
+        assert_eq!(q(&lib, "-tag:reaction"), vec![a, c]);
+        assert_eq!(q(&lib, "folder:gaming"), vec![a, c], "includes subfolders");
+        assert_eq!(q(&lib, "folder:minecraft"), vec![a]);
+        assert_eq!(q(&lib, "-folder:minecraft"), vec![b, c]);
+        assert_eq!(q(&lib, "folder:none"), vec![b]);
+        assert_eq!(q(&lib, "code compiles"), vec![c], "OCR text is searchable");
+        assert_eq!(q(&lib, "has:ocr"), vec![c]);
+        assert_eq!(q(&lib, "is:untagged"), vec![c], "text in the image is not a tag");
+        assert_eq!(q(&lib, "tag:compiles"), Vec::<i64>::new());
+        assert_eq!(q(&lib, "type:text"), vec![a, b, c]);
+        assert_eq!(q(&lib, "type:video"), Vec::<i64>::new());
+        assert_eq!(q(&lib, "-hamster"), vec![a, b]);
+
+        let r = lib.search(&SearchRequest { folder_id: Some(gaming), ..Default::default() }).unwrap();
+        assert_eq!(r.total, 2);
+
+        // Re-reading the text replaces it and leaves your tags alone.
+        lib.add_tags(&[c], &["Compiles".into(), "programming".into()], "manual").unwrap();
+        lib.set_ocr(c, "new text", "test", None).unwrap();
+        let tags: Vec<String> = lib.get_item(c).unwrap().tags.into_iter().map(|t| t.name).collect();
+        assert_eq!(tags, vec!["compiles", "programming"]);
+        assert_eq!(q(&lib, "code compiles"), Vec::<i64>::new());
+        assert_eq!(q(&lib, "new text"), vec![c]);
+    }
+
+    #[test]
+    fn tag_rename_merges_and_folder_delete_moves_up() {
+        let (_d, lib) = lib();
+        let parent = lib.create_folder("A", None).unwrap();
+        let child = lib.create_folder("B", Some(parent)).unwrap();
+        let x = lib.add_text("", "one", Some(child), &["cat".into()]).unwrap();
+        let y = lib.add_text("", "two", None, &["kitty".into()]).unwrap();
+        let kitty = lib.list_tags().unwrap().into_iter().find(|t| t.name == "kitty").unwrap();
+        lib.rename_tag(kitty.id, "Cat").unwrap();
+        assert_eq!(q(&lib, "tag:cat"), vec![x, y]);
+        assert_eq!(lib.list_tags().unwrap().len(), 1);
+
+        lib.delete_folder(child).unwrap();
+        assert_eq!(lib.get_item(x).unwrap().folders.iter().map(|f| f.id).collect::<Vec<_>>(), vec![parent]);
+        assert!(lib.move_folder(parent, Some(parent)).is_err());
+        assert_eq!(lib.ensure_folder_path(&["A"]).unwrap(), Some(parent));
+    }
+
+    #[test]
+    fn one_meme_in_many_folders() {
+        let (_d, lib) = lib();
+        let funny = lib.create_folder("Funny", None).unwrap();
+        let cats = lib.create_folder("Cats", None).unwrap();
+        let chan = lib.ensure_folder_path(&["Discord", "#cars"]).unwrap().unwrap();
+        let discord = lib.list_folders().unwrap().into_iter().find(|f| f.name == "Discord").unwrap().id;
+        let a = lib.add_text("", "car meme", Some(chan), &[]).unwrap();
+        let b = lib.add_text("", "other", None, &[]).unwrap();
+
+        // Add to two more folders: still one item, found in all three.
+        lib.add_to_folders(&[a], &[funny, cats]).unwrap();
+        assert_eq!(lib.stats().unwrap().items, 2);
+        for f in ["Funny", "Cats", "#cars", "Discord"] {
+            assert_eq!(q(&lib, &format!("folder:\"{f}\"")), vec![a], "{f}");
+        }
+        assert_eq!(q(&lib, "folder:none"), vec![b]);
+        assert_eq!(q(&lib, "-folder:none"), vec![a]);
+        assert_eq!(q(&lib, "-folder:cats"), vec![b]);
+        let counts: std::collections::HashMap<i64, i64> = lib.folder_counts_for(&[a, b]).unwrap().into_iter().collect();
+        assert_eq!(counts.len(), 3);
+
+        // Moving while looking at "Discord" takes it out of Discord and its subfolders only.
+        let before = lib.memberships(&[a]).unwrap();
+        lib.move_items(&[a], Some(discord), Some(funny)).unwrap();
+        let mut now: Vec<i64> = lib.get_item(a).unwrap().folders.iter().map(|f| f.id).collect();
+        now.sort();
+        assert_eq!(now, { let mut v = vec![funny, cats]; v.sort(); v });
+        // Undo restores exactly what it was.
+        lib.set_memberships(&[a], &before).unwrap();
+        assert_eq!(lib.get_item(a).unwrap().folders.len(), 3);
+        assert_eq!(lib.get_item(a).unwrap().folders.iter().find(|f| f.id == chan).unwrap().path, "Discord › #cars");
+
+        // Moving from "All memes" puts it in exactly one folder; remove empties it.
+        lib.move_items(&[a], None, Some(cats)).unwrap();
+        assert_eq!(lib.get_item(a).unwrap().folders.iter().map(|f| f.id).collect::<Vec<_>>(), vec![cats]);
+        lib.remove_from_folders(&[a], &[cats]).unwrap();
+        assert_eq!(q(&lib, "folder:none"), vec![a, b]);
+
+        // Deleting a folder hands its memes to the parent.
+        lib.add_to_folders(&[a], &[chan]).unwrap();
+        lib.delete_folder(chan).unwrap();
+        assert_eq!(lib.get_item(a).unwrap().folders.iter().map(|f| f.id).collect::<Vec<_>>(), vec![discord]);
+        assert_eq!(lib.list_folders().unwrap().iter().find(|f| f.id == discord).unwrap().count, 1);
+    }
+
+    #[test]
+    fn duplicate_files_register_once() {
+        let (dir, lib) = lib();
+        let gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+        let p1 = dir.path().join("one.gif");
+        let p2 = dir.path().join("copy of one.gif");
+        std::fs::write(&p1, gif).unwrap();
+        std::fs::write(&p2, gif).unwrap();
+        let first = lib.add_file(&p1, &AddOptions::default()).unwrap();
+        let second = lib.add_file(&p2, &AddOptions { tags: vec!["dup".into()], ..Default::default() }).unwrap();
+        assert!(first.created && !second.created);
+        assert_eq!(first.item_id, second.item_id);
+        assert_eq!(first.kind, Kind::Gif);
+        let item = lib.get_item(first.item_id).unwrap();
+        assert_eq!(item.summary.width, Some(1));
+        assert_eq!(item.tags.len(), 1);
+        assert_eq!(q(&lib, "one.gif"), vec![first.item_id], "filename is searchable");
+
+        lib.delete_items(&[first.item_id]).unwrap();
+        assert!(!lib.storage.media_path(item.hash.as_deref().unwrap(), "gif").exists());
+        assert_eq!(lib.stats().unwrap().items, 0);
+    }
+}

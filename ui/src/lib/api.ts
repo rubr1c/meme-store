@@ -1,0 +1,186 @@
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+
+export type Kind = "image" | "gif" | "video" | "text";
+export type Sort = "auto" | "newest" | "oldest" | "posted_newest" | "posted_oldest" | "title" | "largest" | "random";
+
+export interface ItemSummary {
+  id: number;
+  kind: Kind;
+  ext: string;
+  width: number | null;
+  height: number | null;
+  duration_ms: number | null;
+  title: string;
+  source_name: string;
+  favorite: boolean;
+  media_path: string | null;
+  thumb_path: string | null;
+  text_preview: string;
+  on_discord: boolean;
+}
+
+export interface ItemTag { name: string; source: string }
+export interface FolderRef { id: number; name: string }
+export interface ItemFolder { id: number; name: string; path: string }
+export interface DiscordRef {
+  id: number; guild_id: string; channel_id: string; message_id: string; attachment_id: string;
+  filename: string; cdn_url: string; url_expires_at: number | null; origin: "imported" | "uploaded"; posted_at: number;
+}
+
+export interface ItemDetail extends ItemSummary {
+  hash: string | null;
+  size: number;
+  note: string;
+  text_body: string;
+  folders: ItemFolder[];
+  tags: ItemTag[];
+  ocr_text: string | null;
+  discord: DiscordRef[];
+  created_at: number;
+  added_at: number;
+}
+
+export interface Folder { id: number; parent_id: number | null; name: string; count: number }
+export interface TagCount { id: number; name: string; count: number }
+export interface SavedSearch { id: number; name: string; query: string }
+export interface LibraryStats {
+  items: number; images: number; gifs: number; videos: number; texts: number;
+  favorites: number; untagged: number; unfiled: number; on_discord: number; bytes: number;
+}
+export interface LibraryInfo { root: string; stats: LibraryStats; ffmpeg: boolean; ocr: string | null }
+export interface KindStats { kind: string; queued: number; running: number; failed: number }
+export interface FailedJob { id: number; kind: string; item_id: number | null; attempts: number; last_error: string | null; payload: unknown }
+export interface ImportProgress {
+  running: boolean; total: number; done: number; added: number; duplicates: number; skipped: number;
+  current: string; errors: string[];
+}
+export interface SearchRequest { query: string; folder_id: number | null; sort: Sort; offset: number; limit: number }
+export interface ItemPatch { title?: string; note?: string; text_body?: string; favorite?: boolean }
+
+export interface DiscordUser { id: string; username: string; bot: boolean }
+export interface DiscordGuild { id: string; name: string; premium_tier: number | null }
+export interface DiscordChannel { id: string; type: number; name: string | null; parent_id: string | null; position: number | null }
+export interface DiscordSettings {
+  guild_id: string | null; guild_name: string | null; vault_channel_id: string | null; auto_upload: boolean; folder_root: string;
+  max_download_mb: number; keep_watching: boolean;
+}
+export interface ChannelCursor {
+  channel_id: string; guild_id: string; name: string; oldest_seen_id: string | null; newest_seen_id: string | null;
+  backfill_done: boolean; watch: boolean; found: number; downloaded: number;
+}
+export interface SyncStatus {
+  running: boolean; phase: string; channel: string; messages_scanned: number; queued: number;
+  last_error: string | null; last_sync_at: number | null;
+}
+export interface DiscordStatus {
+  connected: boolean; has_token: boolean; bot: DiscordUser | null; invite_url: string | null;
+  settings: DiscordSettings; channels: ChannelCursor[]; sync: SyncStatus; upload_limit: number;
+  backup: BackupStatus; skipped: [number, number];
+}
+export interface BackupStatus {
+  enabled: boolean; last_at: number | null; last_size: number; last_error: string | null; pending_changes: number;
+}
+export interface BackupEntry { message_id: string; filename: string; size: number; created_at: number }
+
+export const api = {
+  libraryInfo: () => invoke<LibraryInfo>("library_info"),
+  search: (req: SearchRequest) => invoke<{ items: ItemSummary[]; total: number }>("search", { req }),
+  getItem: (id: number) => invoke<ItemDetail>("get_item", { id }),
+  updateItem: (id: number, patch: ItemPatch) => invoke<void>("update_item", { id, patch }),
+  setFavorite: (ids: number[], favorite: boolean) => invoke<void>("set_favorite", { ids, favorite }),
+  addTags: (ids: number[], tags: string[]) => invoke<void>("add_tags", { ids, tags }),
+  removeTags: (ids: number[], tags: string[]) => invoke<void>("remove_tags", { ids, tags }),
+  moveItems: (ids: number[], fromFolderId: number | null, folderId: number | null) =>
+    invoke<void>("move_items", { ids, fromFolderId, folderId }),
+  addToFolders: (ids: number[], folderIds: number[]) => invoke<void>("add_to_folders", { ids, folderIds }),
+  removeFromFolders: (ids: number[], folderIds: number[]) => invoke<void>("remove_from_folders", { ids, folderIds }),
+  itemMemberships: (ids: number[]) => invoke<[number, number][]>("item_memberships", { ids }),
+  setMemberships: (ids: number[], pairs: [number, number][]) => invoke<void>("set_memberships", { ids, pairs }),
+  folderCountsFor: (ids: number[]) => invoke<[number, number][]>("folder_counts_for", { ids }),
+  deleteItems: (ids: number[]) => invoke<number>("delete_items", { ids }),
+  createTextItem: (title: string, body: string, folderId: number | null, tags: string[]) =>
+    invoke<number>("create_text_item", { title, body, folderId, tags }),
+
+  listFolders: () => invoke<Folder[]>("list_folders"),
+  createFolder: (name: string, parentId: number | null) => invoke<number>("create_folder", { name, parentId }),
+  renameFolder: (id: number, name: string) => invoke<void>("rename_folder", { id, name }),
+  moveFolder: (id: number, parentId: number | null) => invoke<void>("move_folder", { id, parentId }),
+  deleteFolder: (id: number) => invoke<void>("delete_folder", { id }),
+
+  listTags: () => invoke<TagCount[]>("list_tags"),
+  renameTag: (id: number, name: string) => invoke<void>("rename_tag", { id, name }),
+  deleteTag: (id: number) => invoke<void>("delete_tag", { id }),
+  listSavedSearches: () => invoke<SavedSearch[]>("list_saved_searches"),
+  saveSearch: (name: string, query: string) => invoke<number>("save_search", { name, query }),
+  deleteSavedSearch: (id: number) => invoke<void>("delete_saved_search", { id }),
+
+  rescanText: (ids: number[]) => invoke<number>("rescan_text", { ids }),
+  setOcrText: (id: number, text: string) => invoke<void>("set_ocr_text", { id, text }),
+
+  jobStats: () => invoke<KindStats[]>("job_stats"),
+  failedJobs: () => invoke<FailedJob[]>("failed_jobs"),
+  retryFailedJobs: (kind: string | null = null) => invoke<number>("retry_failed_jobs", { kind }),
+  clearFailedJobs: (kind: string | null = null) => invoke<number>("clear_failed_jobs", { kind }),
+
+  importPaths: (paths: string[], folderId: number | null, tags: string[] = []) =>
+    invoke<void>("import_paths", { paths, folderId, tags }),
+  importStatus: () => invoke<ImportProgress>("import_status"),
+
+  copyFiles: (ids: number[]) => invoke<number>("copy_files", { ids }),
+  copyImage: (id: number) => invoke<void>("copy_image", { id }),
+  copyText: (text: string) => invoke<void>("copy_text", { text }),
+  discordStatus: () => invoke<DiscordStatus>("discord_status"),
+  discordConnect: (token: string) => invoke<DiscordUser>("discord_connect", { token }),
+  discordDisconnect: () => invoke<void>("discord_disconnect"),
+  discordGuilds: () => invoke<DiscordGuild[]>("discord_guilds"),
+  discordChannels: (guildId: string) => invoke<DiscordChannel[]>("discord_channels", { guildId }),
+  discordSaveSettings: (settings: DiscordSettings, channels: { id: string; name: string }[]) =>
+    invoke<void>("discord_save_settings", { settings, channels }),
+  discordSyncNow: () => invoke<void>("discord_sync_now"),
+  discordRescanChannel: (channelId: string) => invoke<void>("discord_rescan_channel", { channelId }),
+  discordDownloadSkipped: () => invoke<number>("discord_download_skipped"),
+  discordSetBackupEnabled: (enabled: boolean) => invoke<void>("discord_set_backup_enabled", { enabled }),
+  discordBackupNow: () => invoke<BackupStatus>("discord_backup_now"),
+  discordListBackups: () => invoke<BackupEntry[]>("discord_list_backups"),
+  discordRestoreBackup: (messageId: string) => invoke<number>("discord_restore_backup", { messageId }),
+  discordRefetchMissing: () => invoke<number>("discord_refetch_missing"),
+  copyDiscordLinks: (ids: number[]) =>
+    invoke<{ copied: number; uploading: number; missing: number }>("copy_discord_links", { ids }),
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
+  revealItem: (id: number) => invoke<void>("reveal_item", { id }),
+  openItem: (id: number) => invoke<void>("open_item", { id }),
+};
+
+const srcCache = new Map<string, string>();
+/** Turn an absolute library path into a URL the webview can load. */
+export function fileSrc(path: string | null | undefined): string | undefined {
+  if (!path) return undefined;
+  let s = srcCache.get(path);
+  if (!s) {
+    s = convertFileSrc(path);
+    srcCache.set(path, s);
+  }
+  return s;
+}
+
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
+}
+
+export function formatDuration(ms: number | null): string {
+  if (!ms) return "";
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+export function displayName(i: { title: string; source_name: string; kind: Kind; text_preview?: string }): string {
+  return i.title || i.source_name || (i.kind === "text" ? (i.text_preview ?? "").slice(0, 40) : "") || "Untitled";
+}

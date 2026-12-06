@@ -1,0 +1,9 @@
+/target
+/node_modules
+/dist
+/src-tauri/gen
+*.log
+/ui/mock/assets
+
+# Local Claude Code settings
+/.claude/settings.local.json

@@ -1,0 +1,328 @@
+use crate::state::{AppState, CmdError, CmdResult, ImportProgress};
+use crate::{clipboard, import};
+use meme_core::jobs::{self, FailedJob, KindStats};
+use meme_core::library::SearchResult;
+use meme_core::search::SearchRequest;
+use meme_core::*;
+use serde::Serialize;
+use tauri::{AppHandle, State};
+
+#[derive(Serialize)]
+pub struct LibraryInfo {
+    root: String,
+    stats: LibraryStats,
+    ffmpeg: bool,
+    ocr: Option<String>,
+}
+
+#[tauri::command]
+pub async fn library_info(state: State<'_, AppState>) -> CmdResult<LibraryInfo> {
+    Ok(LibraryInfo {
+        root: state.lib.root().to_string_lossy().into_owned(),
+        stats: state.lib.stats()?,
+        ffmpeg: state.ffmpeg.is_some(),
+        ocr: state.ocr.as_ref().map(|e| e.name().to_string()),
+    })
+}
+
+#[tauri::command]
+pub async fn search(state: State<'_, AppState>, req: SearchRequest) -> CmdResult<SearchResult> {
+    Ok(state.lib.search(&req)?)
+}
+
+#[tauri::command]
+pub async fn get_item(state: State<'_, AppState>, id: i64) -> CmdResult<ItemDetail> {
+    Ok(state.lib.get_item(id)?)
+}
+
+#[tauri::command]
+pub async fn update_item(state: State<'_, AppState>, id: i64, patch: ItemPatch) -> CmdResult<()> {
+    Ok(state.lib.update_item(id, &patch)?)
+}
+
+#[tauri::command]
+pub async fn set_favorite(state: State<'_, AppState>, ids: Vec<i64>, favorite: bool) -> CmdResult<()> {
+    Ok(state.lib.set_favorite(&ids, favorite)?)
+}
+
+#[tauri::command]
+pub async fn add_tags(state: State<'_, AppState>, ids: Vec<i64>, tags: Vec<String>) -> CmdResult<()> {
+    Ok(state.lib.add_tags(&ids, &tags, "manual")?)
+}
+
+#[tauri::command]
+pub async fn remove_tags(state: State<'_, AppState>, ids: Vec<i64>, tags: Vec<String>) -> CmdResult<()> {
+    Ok(state.lib.remove_tags(&ids, &tags)?)
+}
+
+/// Move memes out of `from_folder_id` (every folder when None) into `folder_id` (None = out).
+#[tauri::command]
+pub async fn move_items(state: State<'_, AppState>, ids: Vec<i64>, from_folder_id: Option<i64>, folder_id: Option<i64>) -> CmdResult<()> {
+    Ok(state.lib.move_items(&ids, from_folder_id, folder_id)?)
+}
+
+#[tauri::command]
+pub async fn add_to_folders(state: State<'_, AppState>, ids: Vec<i64>, folder_ids: Vec<i64>) -> CmdResult<()> {
+    Ok(state.lib.add_to_folders(&ids, &folder_ids)?)
+}
+
+#[tauri::command]
+pub async fn remove_from_folders(state: State<'_, AppState>, ids: Vec<i64>, folder_ids: Vec<i64>) -> CmdResult<()> {
+    Ok(state.lib.remove_from_folders(&ids, &folder_ids)?)
+}
+
+#[tauri::command]
+pub async fn item_memberships(state: State<'_, AppState>, ids: Vec<i64>) -> CmdResult<Vec<(i64, i64)>> {
+    Ok(state.lib.memberships(&ids)?)
+}
+
+#[tauri::command]
+pub async fn set_memberships(state: State<'_, AppState>, ids: Vec<i64>, pairs: Vec<(i64, i64)>) -> CmdResult<()> {
+    Ok(state.lib.set_memberships(&ids, &pairs)?)
+}
+
+#[tauri::command]
+pub async fn folder_counts_for(state: State<'_, AppState>, ids: Vec<i64>) -> CmdResult<Vec<(i64, i64)>> {
+    Ok(state.lib.folder_counts_for(&ids)?)
+}
+
+#[tauri::command]
+pub async fn delete_items(state: State<'_, AppState>, ids: Vec<i64>) -> CmdResult<usize> {
+    Ok(state.lib.delete_items(&ids)?)
+}
+
+#[tauri::command]
+pub async fn create_text_item(
+    state: State<'_, AppState>,
+    title: String,
+    body: String,
+    folder_id: Option<i64>,
+    tags: Vec<String>,
+) -> CmdResult<i64> {
+    Ok(state.lib.add_text(&title, &body, folder_id, &tags)?)
+}
+
+// ------------------------------------------------------------------ folders
+
+#[tauri::command]
+pub async fn list_folders(state: State<'_, AppState>) -> CmdResult<Vec<Folder>> {
+    Ok(state.lib.list_folders()?)
+}
+
+#[tauri::command]
+pub async fn create_folder(state: State<'_, AppState>, name: String, parent_id: Option<i64>) -> CmdResult<i64> {
+    Ok(state.lib.create_folder(&name, parent_id)?)
+}
+
+#[tauri::command]
+pub async fn rename_folder(state: State<'_, AppState>, id: i64, name: String) -> CmdResult<()> {
+    Ok(state.lib.rename_folder(id, &name)?)
+}
+
+#[tauri::command]
+pub async fn move_folder(state: State<'_, AppState>, id: i64, parent_id: Option<i64>) -> CmdResult<()> {
+    Ok(state.lib.move_folder(id, parent_id)?)
+}
+
+#[tauri::command]
+pub async fn delete_folder(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    Ok(state.lib.delete_folder(id)?)
+}
+
+// ------------------------------------------------------------------ tags & saved searches
+
+#[tauri::command]
+pub async fn list_tags(state: State<'_, AppState>) -> CmdResult<Vec<TagCount>> {
+    Ok(state.lib.list_tags()?)
+}
+
+#[tauri::command]
+pub async fn rename_tag(state: State<'_, AppState>, id: i64, name: String) -> CmdResult<()> {
+    Ok(state.lib.rename_tag(id, &name)?)
+}
+
+#[tauri::command]
+pub async fn delete_tag(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    Ok(state.lib.delete_tag(id)?)
+}
+
+#[tauri::command]
+pub async fn list_saved_searches(state: State<'_, AppState>) -> CmdResult<Vec<SavedSearch>> {
+    Ok(state.lib.list_saved_searches()?)
+}
+
+#[tauri::command]
+pub async fn save_search(state: State<'_, AppState>, name: String, query: String) -> CmdResult<i64> {
+    Ok(state.lib.save_search(&name, &query)?)
+}
+
+#[tauri::command]
+pub async fn delete_saved_search(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    Ok(state.lib.delete_saved_search(id)?)
+}
+
+/// Queue text recognition again (e.g. after editing, or for items scanned by an older engine).
+#[tauri::command]
+pub async fn rescan_text(state: State<'_, AppState>, ids: Vec<i64>) -> CmdResult<usize> {
+    {
+        let conn = state.lib.conn();
+        for id in &ids {
+            jobs::enqueue(&conn, jobs::OCR, Some(*id), serde_json::Value::Null)?;
+        }
+    }
+    state.jobs_notify.notify_waiters();
+    Ok(ids.len())
+}
+
+/// Save hand-corrected text-in-image.
+#[tauri::command]
+pub async fn set_ocr_text(state: State<'_, AppState>, id: i64, text: String) -> CmdResult<()> {
+    Ok(state.lib.set_ocr(id, &text, "manual", None)?)
+}
+
+// ------------------------------------------------------------------ jobs
+
+#[tauri::command]
+pub async fn job_stats(state: State<'_, AppState>) -> CmdResult<Vec<KindStats>> {
+    Ok(jobs::stats(&state.lib.conn())?)
+}
+
+#[tauri::command]
+pub async fn failed_jobs(state: State<'_, AppState>) -> CmdResult<Vec<FailedJob>> {
+    Ok(jobs::failed(&state.lib.conn(), 500)?)
+}
+
+#[tauri::command]
+pub async fn retry_failed_jobs(state: State<'_, AppState>, kind: Option<String>) -> CmdResult<usize> {
+    let n = jobs::retry_failed(&state.lib.conn(), kind.as_deref())?;
+    state.jobs_notify.notify_waiters();
+    Ok(n)
+}
+
+#[tauri::command]
+pub async fn clear_failed_jobs(state: State<'_, AppState>, kind: Option<String>) -> CmdResult<usize> {
+    Ok(jobs::clear_failed(&state.lib.conn(), kind.as_deref())?)
+}
+
+// ------------------------------------------------------------------ import
+
+#[tauri::command]
+pub async fn import_paths(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    folder_id: Option<i64>,
+    tags: Vec<String>,
+) -> CmdResult<()> {
+    {
+        let mut p = state.import.lock().unwrap();
+        if p.running {
+            return Err(CmdError("an import is already running".into()));
+        }
+        *p = ImportProgress { running: true, ..Default::default() };
+    }
+    import::spawn(app, &state, paths, folder_id, tags);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn import_status(state: State<'_, AppState>) -> CmdResult<ImportProgress> {
+    Ok(state.import.lock().unwrap().clone())
+}
+
+// ------------------------------------------------------------------ clipboard & shell
+
+fn file_paths(state: &AppState, ids: &[i64]) -> CmdResult<Vec<std::path::PathBuf>> {
+    let mut out = Vec::new();
+    for id in ids {
+        if let Some((p, _)) = state.lib.media_path(*id)? {
+            out.push(p);
+        }
+    }
+    if out.is_empty() {
+        return Err(CmdError("nothing to copy (text memes have no file)".into()));
+    }
+    Ok(out)
+}
+
+/// Put the files on the clipboard; Ctrl+V in Discord/Explorer attaches the real files.
+#[tauri::command]
+pub async fn copy_files(state: State<'_, AppState>, ids: Vec<i64>) -> CmdResult<usize> {
+    let paths = file_paths(&state, &ids)?;
+    clipboard::set_files(&paths)?;
+    Ok(paths.len())
+}
+
+/// Put the picture itself on the clipboard (first frame for GIFs, thumbnail frame for videos).
+#[tauri::command]
+pub async fn copy_image(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    let item = state.lib.get_item(id)?;
+    let path = match item.summary.kind {
+        Kind::Video => item.summary.thumb_path.clone(),
+        Kind::Text => None,
+        _ => item.summary.media_path.clone(),
+    }
+    .ok_or_else(|| CmdError("no image to copy".into()))?;
+    tokio::task::spawn_blocking(move || clipboard::set_image(std::path::Path::new(&path)))
+        .await
+        .map_err(|e| CmdError(e.to_string()))??;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn copy_text(text: String) -> CmdResult<()> {
+    clipboard::set_text(&text)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reveal_item(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    let paths = file_paths(&state, &[id])?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", paths[0].display()))
+            .spawn()?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = paths;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_item(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    let paths = file_paths(&state, &[id])?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .raw_arg(format!("/C start \"\" \"{}\"", paths[0].display()))
+            .creation_flags(0x0800_0000)
+            .spawn()?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = paths;
+    }
+    Ok(())
+}
+
+/// Open an https link (e.g. the bot invite page) in the default browser.
+#[tauri::command]
+pub async fn open_url(url: String) -> CmdResult<()> {
+    if !url.starts_with("https://") || url.contains('"') {
+        return Err(CmdError("only https links can be opened".into()));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &url])
+            .creation_flags(0x0800_0000)
+            .spawn()?;
+    }
+    Ok(())
+}
