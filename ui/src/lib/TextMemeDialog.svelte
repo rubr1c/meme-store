@@ -51,7 +51,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.55);
+    background: rgba(8, 9, 10, 0.62);
     display: grid;
     place-items: center;
     z-index: 120;
@@ -60,7 +60,7 @@
     width: 560px;
     background: var(--bg-1);
     border: 1px solid var(--line);
-    border-radius: 14px;
+    border-radius: 10px;
     padding: 18px;
     display: grid;
     gap: 10px;

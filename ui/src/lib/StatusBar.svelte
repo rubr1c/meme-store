@@ -69,7 +69,7 @@
   .bar span {
     display: block;
     height: 100%;
-    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    background: var(--accent);
   }
   .ellipsis {
     max-width: 200px;
@@ -102,6 +102,10 @@
     color: var(--text-2);
   }
   .link.bad {
-    color: #fca5a5;
+    color: var(--err);
+  }
+  footer > span:first-child {
+    font-family: var(--mono);
+    font-size: 11px;
   }
 </style>

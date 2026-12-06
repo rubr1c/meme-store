@@ -409,7 +409,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.55);
+    background: rgba(8, 9, 10, 0.62);
     display: grid;
     place-items: center;
     z-index: 120;
@@ -420,7 +420,7 @@
     overflow: auto;
     background: var(--bg-1);
     border: 1px solid var(--line);
-    border-radius: 14px;
+    border-radius: 10px;
     padding: 18px 20px;
   }
   .head {
@@ -438,10 +438,9 @@
     margin-top: 18px;
   }
   .step {
-    font-size: 11px;
-    font-weight: 700;
+    font: 600 10.5px/1 var(--mono);
     text-transform: uppercase;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--text-3);
     margin-bottom: 8px;
   }
@@ -473,7 +472,7 @@
     background: none;
     border: none;
     padding: 0;
-    color: #c4b5fd;
+    color: var(--accent-text);
     text-decoration: underline;
     display: inline;
   }
@@ -482,7 +481,7 @@
     max-height: 220px;
     overflow: auto;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: var(--radius);
     padding: 4px;
   }
   .chan {
@@ -543,7 +542,7 @@
     font-size: 11px;
   }
   .err {
-    color: #fca5a5;
+    color: var(--err);
     font-size: 12px;
     margin-top: 6px;
   }

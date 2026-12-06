@@ -8,8 +8,8 @@
 
   let { onImport }: { onImport: (dir: boolean) => void } = $props();
 
-  const GAP = 8;
-  const PAD = 14;
+  const GAP = 10;
+  const PAD = 16;
 
   let scroller: HTMLDivElement | undefined = $state();
   let width = $state(800);
@@ -272,23 +272,23 @@
     top: 0;
     border-radius: var(--radius);
     overflow: hidden;
-    background: var(--bg-2);
+    background: var(--bg-1);
     cursor: pointer;
-    outline: 2px solid transparent;
+    outline: 1px solid transparent;
     outline-offset: 2px;
-    transition: outline-color 0.08s;
+    transition: outline-color 0.12s var(--ease), opacity 0.12s;
   }
   .tile:hover {
-    outline-color: var(--line);
-  }
-  .tile.selected {
-    outline-color: var(--accent);
+    outline-color: var(--line-strong);
   }
   .tile.focused:not(.selected) {
-    outline-color: var(--text-3);
+    outline: 1px dashed var(--text-3);
+  }
+  .tile.selected {
+    outline: 2px solid var(--accent);
   }
   .tile.dragging {
-    opacity: 0.4;
+    opacity: 0.35;
   }
   .tile img,
   .tile video {
@@ -296,7 +296,11 @@
     height: 100%;
     object-fit: contain;
     display: block;
-    background: #111114;
+    transition: transform 0.3s var(--ease), filter 0.2s var(--ease), opacity 0.15s;
+  }
+  .tile:hover img {
+    transform: scale(1.025);
+    filter: brightness(1.06);
   }
   .placeholder {
     width: 100%;
@@ -307,52 +311,65 @@
   }
   .textcard {
     height: 100%;
-    padding: 12px;
+    padding: 12px 12px 12px 14px;
     display: flex;
     flex-direction: column;
     gap: 6px;
-    background: linear-gradient(160deg, #22202c, #1a1a21);
+    background: var(--bg-1);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
     overflow: hidden;
+    transition: padding 0.12s var(--ease);
   }
   .tt {
-    font-weight: 700;
+    font-weight: 650;
     font-size: 13px;
   }
   .tb {
     color: var(--text-2);
     font-size: 12px;
+    line-height: 1.5;
     white-space: pre-wrap;
     overflow: hidden;
     -webkit-mask-image: linear-gradient(to bottom, black 70%, transparent);
     mask-image: linear-gradient(to bottom, black 70%, transparent);
   }
+  /* Media type: small, quiet, bottom-left. */
   .badges {
     position: absolute;
     left: 6px;
     bottom: 6px;
     display: flex;
-    gap: 4px;
+    gap: 3px;
+    transition: opacity 0.12s;
   }
   .badge {
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    font-size: 10px;
-    font-weight: 700;
-    padding: 2px 5px;
-    border-radius: 5px;
-    background: rgba(0, 0, 0, 0.7);
-    color: white;
+    height: 17px;
+    font: 600 10px/1 var(--mono);
+    letter-spacing: 0.03em;
+    padding: 0 5px;
+    border-radius: 3px;
+    background: rgba(17, 18, 20, 0.82);
+    color: var(--text);
   }
   .badge.discord {
-    background: var(--discord);
+    color: var(--text-2);
+    padding: 0 4px;
   }
   .fav {
     position: absolute;
-    top: 6px;
-    right: 6px;
-    color: #fbbf24;
-    filter: drop-shadow(0 1px 2px black);
+    top: 7px;
+    right: 7px;
+    width: 20px;
+    height: 20px;
+    display: grid;
+    place-items: center;
+    border-radius: 3px;
+    background: rgba(17, 18, 20, 0.82);
+    color: var(--accent);
   }
   /* Round tick box, top-left: shows on hover, on every tile in select mode, and on ticked ones. */
   .tick {
@@ -363,28 +380,34 @@
     height: 22px;
     padding: 0;
     border-radius: 50%;
-    border: 2px solid rgba(255, 255, 255, 0.85);
-    background: rgba(0, 0, 0, 0.45);
+    border: 1.5px solid rgba(232, 233, 230, 0.85);
+    background: rgba(17, 18, 20, 0.6);
     color: transparent;
     display: grid;
     place-items: center;
     opacity: 0;
-    transition: opacity 0.1s, background 0.1s;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+    transition: opacity 0.12s var(--ease), background 0.12s;
   }
   .tile:hover .tick,
-  .picking .tick {
+  .picking .tick,
+  .tick:focus-visible {
     opacity: 1;
   }
-  .tick:hover {
-    background: rgba(0, 0, 0, 0.7);
-    color: rgba(255, 255, 255, 0.6);
+  .tick:hover:not(:disabled) {
+    background: rgba(17, 18, 20, 0.85);
+    border-color: var(--text);
+    color: var(--text-2);
   }
-  .tick.on {
+  .tick.on,
+  .tick.on:hover:not(:disabled) {
     opacity: 1;
     background: var(--accent);
     border-color: var(--accent);
-    color: white;
+    color: var(--accent-fg);
+  }
+  .picking .tile:not(.selected) img,
+  .picking .tile:not(.selected) video {
+    opacity: 0.8;
   }
   /* Hover copy buttons, bottom-right (the badges are bottom-left). */
   .quick {
@@ -392,13 +415,14 @@
     right: 6px;
     bottom: 6px;
     display: flex;
-    gap: 4px;
+    gap: 3px;
     opacity: 0;
-    transform: translateY(3px);
-    transition: opacity 0.1s, transform 0.1s;
+    transform: translateY(2px);
+    transition: opacity 0.12s var(--ease), transform 0.12s var(--ease);
     pointer-events: none;
   }
-  .tile:hover .quick {
+  .tile:hover .quick,
+  .quick:focus-within {
     opacity: 1;
     transform: none;
     pointer-events: auto;
@@ -407,33 +431,28 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    height: 26px;
-    padding: 0 9px;
-    font-size: 12px;
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11.5px;
     font-weight: 600;
-    border-radius: 7px;
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    background: rgba(15, 15, 20, 0.85);
-    color: white;
-    backdrop-filter: blur(4px);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--line);
+    background: var(--bg-1);
+    color: var(--text);
   }
   .quick button.icon {
-    width: 26px;
+    width: 24px;
     padding: 0;
     justify-content: center;
   }
-  .quick button:hover {
+  .quick button:hover:not(:disabled) {
     background: var(--accent);
     border-color: var(--accent);
+    color: var(--accent-fg);
   }
   .picking .textcard,
   .tile.selected .textcard {
     padding-top: 34px;
-  }
-  .picking .tile:not(.selected) img,
-  .picking .tile:not(.selected) video {
-    opacity: 0.85;
   }
   .empty {
     position: absolute;
@@ -447,28 +466,27 @@
     padding: 40px;
   }
   .empty .big {
-    font-size: 20px;
-    font-weight: 700;
+    font-size: 18px;
+    font-weight: 650;
   }
   .empty .row {
     display: flex;
     gap: 8px;
-    margin-top: 8px;
+    margin-top: 10px;
   }
   .drag-ghost {
     position: fixed;
     z-index: 90;
     pointer-events: none;
     background: var(--accent);
-    color: white;
+    color: var(--accent-fg);
     padding: 5px 10px;
-    border-radius: 8px;
+    border-radius: var(--radius);
     font-size: 12px;
     font-weight: 600;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
   }
   .drag-ghost.idle {
-    background: var(--bg-3);
+    background: var(--bg-2);
     color: var(--text-2);
     border: 1px solid var(--line);
   }

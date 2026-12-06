@@ -91,24 +91,36 @@
 <aside class="detail">
   {#if multi}
     <div class="pad">
-      <h3>{store.selected.size} selected</h3>
-      <div class="actions">
-        <button onclick={() => actions.copyFiles(store.selectedIds)}><Icon name="copy" />Copy files</button>
-        <button onclick={() => actions.copyDiscordLinks(store.selectedIds)}><Icon name="link" />Copy links</button>
-        <button onclick={() => actions.toggleFavorite(store.selectedIds)}><Icon name="star" />Favorite</button>
+      <div class="multi-head">
+        <span class="big mono">{store.selected.size}</span>
+        <span class="muted">memes selected</span>
       </div>
-      <div class="lbl">Folders</div>
-      <div class="actions">
-        <button onclick={() => actions.openPicker("move", store.selectedIds)} title="Move to another folder (M)"><Icon name="folder" />Move to…</button>
-        <button onclick={() => actions.openPicker("add", store.selectedIds)} title="Also put in other folders, without a second copy (A)"><Icon name="folder-plus" />Add to folders…</button>
-        {#if store.folderId != null}
-          <button onclick={() => actions.removeFromFolder(store.selectedIds, store.folderId!)} title="Take out of this folder only">Remove from this folder</button>
-        {/if}
+      <div class="actions grid3">
+        <button class="primary" onclick={() => actions.copyFiles(store.selectedIds)}><Icon name="copy" size={14} />Copy files</button>
+        <button onclick={() => actions.copyDiscordLinks(store.selectedIds)}><Icon name="link" size={14} />Links</button>
+        <button onclick={() => actions.toggleFavorite(store.selectedIds)}><Icon name="star" size={14} />Favorite</button>
       </div>
-      <label class="lbl" for="bulk-tags">Add tags to all</label>
-      <TagInput id="bulk-tags" tags={[]} onAdd={bulkAdd} onRemove={() => {}} />
-      <p class="faint hint">Or drag the selection onto a folder in the sidebar: drop to move, hold <kbd>Ctrl</kbd> to add.</p>
-      <button class="danger full" onclick={() => actions.remove(store.selectedIds)}><Icon name="trash" />Delete {store.selected.size} memes</button>
+
+      <section>
+        <div class="eyebrow lbl">Folders</div>
+        <div class="actions">
+          <button onclick={() => actions.openPicker("move", store.selectedIds)} title="Move to another folder (M)"><Icon name="folder" size={14} />Move to…</button>
+          <button onclick={() => actions.openPicker("add", store.selectedIds)} title="Also put in other folders, without a second copy (A)"><Icon name="folder-plus" size={14} />Add to…</button>
+          {#if store.folderId != null}
+            <button onclick={() => actions.removeFromFolder(store.selectedIds, store.folderId!)} title="Take out of this folder only"><Icon name="x" size={14} />Remove from here</button>
+          {/if}
+        </div>
+        <p class="faint hint">Or drag the selection onto a sidebar folder: drop to move, hold <kbd>Ctrl</kbd> to add.</p>
+      </section>
+
+      <section>
+        <label class="eyebrow lbl" for="bulk-tags">Add tags to all</label>
+        <TagInput id="bulk-tags" tags={[]} onAdd={bulkAdd} onRemove={() => {}} />
+      </section>
+
+      <section>
+        <button class="danger full" onclick={() => actions.remove(store.selectedIds)}><Icon name="trash" size={14} />Delete {store.selected.size} memes</button>
+      </section>
     </div>
   {:else if detail}
     {@const d = detail}
@@ -119,10 +131,11 @@
         <!-- svelte-ignore a11y_media_has_caption -->
         <video src={fileSrc(d.media_path)} poster={fileSrc(d.thumb_path)} controls loop preload="metadata"></video>
       {:else}
-        <button class="imgbtn" onclick={() => (store.viewerId = d.id)} title="Open viewer">
+        <button class="imgbtn" onclick={() => (store.viewerId = d.id)} title="Open viewer (Enter)">
           <img src={fileSrc(d.media_path)} alt="" draggable="false" />
         </button>
       {/if}
+      <span class="kind mono">{d.kind === "image" && d.ext ? d.ext.toUpperCase() : d.kind.toUpperCase()}{d.duration_ms ? ` · ${formatDuration(d.duration_ms)}` : ""}</span>
     </div>
 
     <div class="pad">
@@ -131,139 +144,213 @@
           type="text"
           class="title"
           data-field="title"
+          aria-label="Name"
           placeholder={displayName({ ...d, title: "" })}
           bind:value={title}
           onblur={() => save("title", title)}
           onkeydown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
         />
-        <button class="ghost icon fav" class:on={d.favorite} title="Favorite (F)" onclick={() => actions.toggleFavorite([d.id])}>
+        <button class="ghost icon fav" class:on={d.favorite} title={d.favorite ? "Unfavorite (F)" : "Favorite (F)"} aria-label="Favorite" aria-pressed={d.favorite} onclick={() => actions.toggleFavorite([d.id])}>
           <Icon name="star" fill={d.favorite} />
         </button>
       </div>
 
-      <div class="actions">
-        {#if d.kind === "text"}
-          <button class="primary" onclick={() => actions.copyText(d.id)}><Icon name="copy" />Copy text</button>
+      <div class="sync mono" class:on={d.discord.length > 0}>
+        <span class="sdot"></span>
+        {#if d.discord.length}
+          On Discord{d.discord.length > 1 ? ` · ${d.discord.length} copies` : ""}
+        {:else if d.kind === "text"}
+          Local only
+        {:else if store.discord?.settings.vault_channel_id}
+          Local · will upload to the vault
         {:else}
-          <button class="primary" onclick={() => actions.copyFiles([d.id])} title="Paste into Discord to attach the file"><Icon name="copy" />Copy file</button>
-          <button onclick={() => actions.copyImage(d.id)} title="Copy the picture itself"><Icon name="image" />Image</button>
-          <button onclick={() => actions.copyDiscordLinks([d.id])} title="Copy a Discord link, no upload needed (L)"><Icon name="link" />Link</button>
-          <button class="icon" onclick={() => api.revealItem(d.id)} title="Show in Explorer"><Icon name="external" /></button>
+          Local only
         {/if}
       </div>
 
-      <label class="lbl" for="tags">Tags</label>
-      <TagInput id="tags" tags={d.tags} onAdd={addTag} onRemove={removeTag} />
-
-      <div class="lbl">Folders</div>
-      <div class="folders">
-        {#each d.folders as f (f.id)}
-          <span class="fchip" title={f.path}>
-            <button class="name" onclick={() => store.setFolder(f.id)}><Icon name="folder" size={12} />{f.path}</button>
-            <button class="x" title="Take out of this folder" onclick={() => actions.removeFromFolder([d.id], f.id)}><Icon name="x" size={11} /></button>
-          </span>
-        {/each}
-        <button class="ghost addf" onclick={() => actions.openPicker("add", [d.id])} title="Put in more folders, no second copy (A)">
-          <Icon name="plus" size={12} />{d.folders.length ? "Add" : "Add to a folder"}
-        </button>
-        {#if d.folders.length}
-          <button class="ghost addf" onclick={() => actions.openPicker("move", [d.id])} title="Move to another folder (M)">Move…</button>
+      <div class="actions copy">
+        {#if d.kind === "text"}
+          <button class="primary wide" onclick={() => actions.copyText(d.id)}><Icon name="copy" size={14} />Copy text</button>
+        {:else}
+          <button class="primary wide" onclick={() => actions.copyFiles([d.id])} title="Copy the file. Ctrl+V in Discord attaches it (Ctrl+C)"><Icon name="copy" size={14} />Copy file</button>
+          <button onclick={() => actions.copyImage(d.id)} title="Copy the picture itself (Ctrl+Shift+C)"><Icon name="image" size={14} />Image</button>
+          <button onclick={() => actions.copyDiscordLinks([d.id])} title="Copy a Discord link, no upload needed (L)"><Icon name="link" size={14} />Link</button>
+          <button class="icon" onclick={() => api.revealItem(d.id)} title="Show in Explorer" aria-label="Show in Explorer"><Icon name="external" size={14} /></button>
         {/if}
       </div>
+
+      <section>
+        <label class="eyebrow lbl" for="tags">Tags</label>
+        <TagInput id="tags" tags={d.tags} onAdd={addTag} onRemove={removeTag} />
+      </section>
+
+      <section>
+        <div class="eyebrow lbl">Folders</div>
+        <div class="folders">
+          {#each d.folders as f (f.id)}
+            <span class="fchip" title={f.path}>
+              <button class="name" onclick={() => store.setFolder(f.id)}><Icon name="folder" size={12} />{f.path}</button>
+              <button class="x" title="Take out of this folder" aria-label="Take out of {f.path}" onclick={() => actions.removeFromFolder([d.id], f.id)}><Icon name="x" size={11} /></button>
+            </span>
+          {/each}
+          <button class="ghost addf" onclick={() => actions.openPicker("add", [d.id])} title="Put in more folders, no second copy (A)">
+            <Icon name="plus" size={12} />{d.folders.length ? "Add" : "Add to a folder"}
+          </button>
+          {#if d.folders.length}
+            <button class="ghost addf" onclick={() => actions.openPicker("move", [d.id])} title="Move to another folder (M)">Move…</button>
+          {/if}
+        </div>
+      </section>
 
       {#if d.kind === "text"}
-        <label class="lbl" for="body">Text</label>
-        <textarea id="body" data-field="body" rows="8" bind:value={body} onblur={() => save("text_body", body)}></textarea>
+        <section>
+          <label class="eyebrow lbl" for="body">Text</label>
+          <textarea id="body" data-field="body" rows="8" bind:value={body} onblur={() => save("text_body", body)}></textarea>
+        </section>
+      {:else}
+        <section>
+          <div class="lblrow">
+            <span class="eyebrow lbl">Text found in meme</span>
+            <span class="lbl-actions">
+              {#if d.ocr_text != null}
+                <button class="ghost tiny" title="Fix the text by hand" onclick={() => { editingOcr = !editingOcr; ocrDraft = d.ocr_text ?? ""; }}>{editingOcr ? "Cancel" : "Edit"}</button>
+              {/if}
+              <button class="ghost tiny" title="Read the text again" aria-label="Read the text again" onclick={() => rescan(d.id)}><Icon name="refresh" size={11} /></button>
+            </span>
+          </div>
+          {#if editingOcr}
+            <textarea rows="4" bind:value={ocrDraft}></textarea>
+            <button class="tiny-save" onclick={() => saveOcr(d.id)}>Save text</button>
+          {:else if d.ocr_text == null}
+            <div class="faint small">{store.info?.ocr ? "Waiting to be scanned…" : "No OCR engine available"}</div>
+          {:else if d.ocr_text.trim() === ""}
+            <div class="faint small">No text found</div>
+          {:else}
+            <div class="ocr selectable">{d.ocr_text}</div>
+          {/if}
+        </section>
       {/if}
 
-      {#if d.kind !== "text"}
-        <div class="lblrow">
-          <span class="lbl">Text found in meme</span>
-          <span>
-            {#if d.ocr_text != null}
-              <button class="ghost tiny" title="Fix the text by hand" onclick={() => { editingOcr = !editingOcr; ocrDraft = d.ocr_text ?? ""; }}>{editingOcr ? "Cancel" : "Edit"}</button>
-            {/if}
-            <button class="ghost tiny" title="Read the text again" onclick={() => rescan(d.id)}><Icon name="refresh" size={11} /></button>
-          </span>
-        </div>
-        {#if editingOcr}
-          <textarea rows="4" bind:value={ocrDraft}></textarea>
-          <button class="tiny-save" onclick={() => saveOcr(d.id)}>Save text</button>
-        {:else if d.ocr_text == null}
-          <div class="faint small">{store.info?.ocr ? "Waiting to be scanned…" : "No OCR engine available"}</div>
-        {:else if d.ocr_text.trim() === ""}
-          <div class="faint small">No text found</div>
-        {:else}
-          <div class="ocr selectable">{d.ocr_text}</div>
-        {/if}
-      {/if}
-
-      <label class="lbl" for="note">Note</label>
-      <textarea id="note" data-field="note" rows="2" placeholder="Context, where it's from…" bind:value={note} onblur={() => save("note", note)}></textarea>
+      <section>
+        <label class="eyebrow lbl" for="note">Note</label>
+        <textarea id="note" data-field="note" rows="2" placeholder="Context, where it's from…" bind:value={note} onblur={() => save("note", note)}></textarea>
+      </section>
 
       {#if d.discord.length}
-        <div class="lbl">On Discord</div>
-        {#each d.discord as r (r.id)}
-          <div class="dref">
-            <Icon name="discord" size={13} />
-            <span class="grow">{r.origin === "uploaded" ? "Vault upload" : "Posted"} · {new Date(r.posted_at).toLocaleDateString()}</span>
-            <button class="ghost icon" title="Copy message link" onclick={() => api.copyText(`https://discord.com/channels/${r.guild_id}/${r.channel_id}/${r.message_id}`).then(() => toast("Message link copied", "success"))}>
-              <Icon name="link" size={13} />
-            </button>
-          </div>
-        {/each}
+        <section>
+          <div class="eyebrow lbl">Discord</div>
+          {#each d.discord as r (r.id)}
+            <div class="dref">
+              <Icon name="discord" size={13} />
+              <span class="grow">{r.origin === "uploaded" ? "Vault upload" : "Posted"} <span class="faint mono">{new Date(r.posted_at).toLocaleDateString()}</span></span>
+              <button class="ghost icon" title="Copy message link" aria-label="Copy message link" onclick={() => api.copyText(`https://discord.com/channels/${r.guild_id}/${r.channel_id}/${r.message_id}`).then(() => toast("Message link copied", "success"))}>
+                <Icon name="link" size={13} />
+              </button>
+            </div>
+          {/each}
+        </section>
       {/if}
 
-      <dl class="meta">
-        <dt>Type</dt><dd>{d.kind.toUpperCase()}{d.ext ? ` · .${d.ext}` : ""}</dd>
-        {#if d.width}<dt>Size</dt><dd>{d.width}×{d.height}{d.size ? ` · ${formatBytes(d.size)}` : ""}</dd>{/if}
-        {#if d.duration_ms}<dt>Length</dt><dd>{formatDuration(d.duration_ms)}</dd>{/if}
-        {#if d.source_name}<dt>Original</dt><dd class="selectable ellipsis" title={d.source_name}>{d.source_name}</dd>{/if}
-        <dt>Added</dt><dd>{fmtDate(d.added_at)}</dd>
-        {#if Math.abs(d.created_at - d.added_at) > 60_000}<dt>Created</dt><dd>{fmtDate(d.created_at)}</dd>{/if}
-      </dl>
+      <section>
+        <div class="eyebrow lbl">Details</div>
+        <dl class="meta">
+          <dt>Type</dt><dd>{d.kind}{d.ext ? ` · .${d.ext}` : ""}</dd>
+          {#if d.width}<dt>Size</dt><dd>{d.width}×{d.height}{d.size ? ` · ${formatBytes(d.size)}` : ""}</dd>{/if}
+          {#if d.duration_ms}<dt>Length</dt><dd>{formatDuration(d.duration_ms)}</dd>{/if}
+          {#if d.source_name}<dt>Original</dt><dd class="selectable ellipsis" title={d.source_name}>{d.source_name}</dd>{/if}
+          <dt>Added</dt><dd>{fmtDate(d.added_at)}</dd>
+          {#if Math.abs(d.created_at - d.added_at) > 60_000}<dt>Created</dt><dd>{fmtDate(d.created_at)}</dd>{/if}
+        </dl>
+      </section>
 
-      <button class="danger full" onclick={() => actions.remove([d.id])}><Icon name="trash" />Delete</button>
+      <section>
+        <button class="danger full" onclick={() => actions.remove([d.id])}><Icon name="trash" size={14} />Delete</button>
+      </section>
     </div>
   {:else}
+    {@const s = store.info?.stats}
     <div class="pad nothing">
-      <p class="muted">Select a meme to see its tags and details.</p>
-      <div class="keys faint">
-        <div><kbd>Ctrl</kbd>+<kbd>C</kbd> copy file</div>
-        <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> copy image</div>
-        <div><kbd>L</kbd> copy Discord link</div>
-        <div><kbd>T</kbd> add tags · <kbd>F</kbd> favorite</div>
-        <div><kbd>M</kbd> move to folder · <kbd>A</kbd> add to folder</div>
-        <div><kbd>Enter</kbd> view · <kbd>Del</kbd> delete</div>
-        <div><kbd>Ctrl</kbd>+click or the tick box: pick several, gaps allowed</div>
-        <div><kbd>/</kbd> or <kbd>Ctrl</kbd>+<kbd>F</kbd> search</div>
-      </div>
+      <div class="eyebrow">Collection</div>
+      {#if s}
+        <div class="total"><span class="big mono">{s.items.toLocaleString()}</span><span class="muted">memes · {formatBytes(s.bytes)}</span></div>
+        <div class="stats">
+          <div><span class="mono">{s.images.toLocaleString()}</span>images</div>
+          <div><span class="mono">{s.gifs.toLocaleString()}</span>GIFs</div>
+          <div><span class="mono">{s.videos.toLocaleString()}</span>videos</div>
+          <div><span class="mono">{s.texts.toLocaleString()}</span>text</div>
+          <div><span class="mono">{s.favorites.toLocaleString()}</span>favorites</div>
+          <div><span class="mono">{s.untagged.toLocaleString()}</span>untagged</div>
+        </div>
+        <div class="synced">
+          <div class="synced-row"><span>On Discord</span><span class="mono">{s.on_discord.toLocaleString()} / {s.items.toLocaleString()}</span></div>
+          <div class="meter"><span style:width="{s.items ? Math.min(100, (s.on_discord / s.items) * 100) : 0}%"></span></div>
+        </div>
+      {/if}
+      <p class="muted pick">Select a meme to see its preview, tags and actions.</p>
+
+      <div class="eyebrow">Keys</div>
+      <dl class="keys">
+        <dt><kbd>Ctrl</kbd><kbd>C</kbd></dt><dd>copy file</dd>
+        <dt><kbd>Ctrl</kbd><kbd>⇧</kbd><kbd>C</kbd></dt><dd>copy image</dd>
+        <dt><kbd>L</kbd></dt><dd>copy Discord link</dd>
+        <dt><kbd>T</kbd> <kbd>F</kbd></dt><dd>tags · favorite</dd>
+        <dt><kbd>M</kbd> <kbd>A</kbd></dt><dd>move · add to folder</dd>
+        <dt><kbd>Enter</kbd></dt><dd>open viewer</dd>
+        <dt><kbd>Del</kbd></dt><dd>delete</dd>
+        <dt><kbd>Ctrl</kbd>+click</dt><dd>pick several, gaps allowed</dd>
+        <dt><kbd>/</kbd></dt><dd>search</dd>
+      </dl>
     </div>
   {/if}
 </aside>
 
 <style>
   .detail {
-    width: 330px;
+    width: 332px;
     background: var(--bg-1);
     border-left: 1px solid var(--line);
     overflow-y: auto;
   }
   .pad {
-    padding: 14px;
+    padding: 14px 16px 18px;
   }
+  section {
+    padding-top: 14px;
+    margin-top: 14px;
+    border-top: 1px solid var(--line);
+  }
+  .lbl {
+    display: block;
+    margin: 0 0 8px;
+  }
+  .lblrow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+  .lblrow .lbl {
+    margin: 0;
+  }
+  .lbl-actions {
+    display: flex;
+    gap: 2px;
+  }
+
+  /* Preview: the meme first. */
   .preview {
-    background: #0b0b0e;
+    position: relative;
+    background: var(--bg);
     border-bottom: 1px solid var(--line);
     display: grid;
     place-items: center;
-    min-height: 180px;
-    max-height: 300px;
+    min-height: 200px;
+    max-height: 360px;
   }
   .preview img,
   .preview video {
     max-width: 100%;
-    max-height: 300px;
+    max-height: 360px;
     display: block;
   }
   .imgbtn {
@@ -271,17 +358,33 @@
     border: none;
     background: none;
     border-radius: 0;
+    cursor: zoom-in;
+  }
+  .imgbtn:hover:not(:disabled) {
+    background: none;
+  }
+  .kind {
+    position: absolute;
+    left: 10px;
+    top: 10px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    padding: 2px 6px;
+    border-radius: 3px;
+    background: rgba(17, 18, 20, 0.82);
+    color: var(--text-2);
+    pointer-events: none;
   }
   .textprev {
-    padding: 16px;
+    padding: 18px;
     white-space: pre-wrap;
-    max-height: 300px;
+    line-height: 1.55;
+    max-height: 360px;
     overflow: auto;
     width: 100%;
   }
-  h3 {
-    margin: 0 0 12px;
-  }
+
   .titlerow {
     display: flex;
     gap: 4px;
@@ -289,44 +392,77 @@
   }
   .title {
     flex: 1;
+    min-width: 0;
     font-size: 15px;
-    font-weight: 600;
+    font-weight: 650;
     background: transparent;
     border-color: transparent;
     padding: 4px 6px;
-    margin-left: -6px;
+    margin-left: -7px;
   }
-  .title:hover {
-    border-color: var(--line);
+  .fav {
+    color: var(--text-3);
   }
   .fav.on {
-    color: #fbbf24;
+    color: var(--accent);
   }
+  .sync {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11px;
+    color: var(--text-3);
+    margin: 2px 0 12px;
+  }
+  .sdot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    border: 1px solid var(--text-3);
+  }
+  .sync.on {
+    color: var(--text-2);
+  }
+  .sync.on .sdot {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+
   .actions {
     display: flex;
     gap: 6px;
     flex-wrap: wrap;
-    margin: 10px 0 4px;
   }
-  .lbl {
-    display: block;
-    font-size: 11px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--text-3);
-    margin: 14px 0 6px;
+  .actions.copy {
+    flex-wrap: nowrap;
   }
-  .lblrow {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+  .actions.copy button {
+    height: 32px;
+    padding: 0 10px;
   }
+  .actions.copy button.icon {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+    flex: none;
+  }
+  .actions.copy .wide {
+    flex: 1;
+    justify-content: center;
+  }
+  .actions.grid3 {
+    display: grid;
+    grid-template-columns: 1.3fr 1fr 1fr;
+  }
+  .actions.grid3 button {
+    justify-content: center;
+    height: 32px;
+  }
+
   .tiny {
-    padding: 1px 6px;
+    padding: 2px 6px;
     font-size: 11px;
     color: var(--text-2);
-    margin-top: 8px;
   }
   .tiny-save {
     margin-top: 6px;
@@ -345,7 +481,7 @@
     max-width: 100%;
     background: var(--bg-2);
     border: 1px solid var(--line);
-    border-radius: 7px;
+    border-radius: var(--radius-sm);
     font-size: 12px;
   }
   .fchip button {
@@ -355,17 +491,19 @@
     gap: 5px;
     min-width: 0;
   }
+  .fchip button:hover:not(:disabled) {
+    background: none;
+    color: var(--text);
+  }
   .fchip .name {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    color: var(--text-2);
   }
   .fchip .x {
-    opacity: 0.6;
+    color: var(--text-3);
     padding: 3px 6px 3px 2px;
-  }
-  .fchip .x:hover {
-    opacity: 1;
   }
   .addf {
     font-size: 12px;
@@ -374,12 +512,13 @@
     color: var(--text-2);
   }
   .ocr {
-    background: var(--bg-2);
+    background: var(--bg);
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: var(--radius);
     padding: 8px 10px;
     white-space: pre-wrap;
-    font-size: 12px;
+    font: 12px/1.5 var(--mono);
+    color: var(--text-2);
     max-height: 160px;
     overflow: auto;
   }
@@ -389,26 +528,32 @@
   .dref {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     font-size: 12px;
     color: var(--text-2);
+  }
+  .dref .mono {
+    font-size: 11px;
+    margin-left: 4px;
   }
   .grow {
     flex: 1;
   }
   .meta {
     display: grid;
-    grid-template-columns: 70px 1fr;
-    gap: 4px 8px;
+    grid-template-columns: 64px 1fr;
+    gap: 5px 10px;
     font-size: 12px;
-    margin: 16px 0;
+    margin: 0;
   }
-  dt {
+  .meta dt {
     color: var(--text-3);
   }
-  dd {
+  .meta dd {
     margin: 0;
     color: var(--text-2);
+    font-family: var(--mono);
+    font-size: 11.5px;
     min-width: 0;
   }
   .ellipsis {
@@ -422,16 +567,100 @@
   }
   .hint {
     font-size: 12px;
-    margin-top: 16px;
+    line-height: 1.5;
+    margin: 10px 0 0;
   }
-  .nothing {
-    margin-top: 40px;
-    text-align: center;
+
+  /* Multi-selection */
+  .multi-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin: 4px 0 14px;
+  }
+
+  /* Empty selection: the collection at a glance. */
+  .big {
+    font-size: 28px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--text);
+  }
+  .nothing .eyebrow {
+    margin-bottom: 10px;
+  }
+  .total {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1px;
+    background: var(--line);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  .stats div {
+    background: var(--bg-1);
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 11px;
+    color: var(--text-3);
+  }
+  .stats .mono {
+    font-size: 14px;
+    color: var(--text);
+  }
+  .synced {
+    margin-top: 12px;
+  }
+  .synced-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text-2);
+    margin-bottom: 6px;
+  }
+  .synced-row .mono {
+    font-size: 11px;
+  }
+  .meter {
+    height: 3px;
+    background: var(--bg-3);
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  .meter span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+  }
+  .pick {
+    margin: 18px 0 22px;
+    font-size: 12px;
   }
   .keys {
     display: grid;
-    gap: 6px;
+    grid-template-columns: auto 1fr;
+    gap: 7px 12px;
+    align-items: center;
+    margin: 0;
     font-size: 12px;
-    margin-top: 20px;
+  }
+  .keys dt {
+    display: flex;
+    gap: 3px;
+    color: var(--text-3);
+    font-size: 11px;
+  }
+  .keys dd {
+    margin: 0;
+    color: var(--text-2);
   }
 </style>

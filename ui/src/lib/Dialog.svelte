@@ -52,7 +52,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.55);
+    background: rgba(8, 9, 10, 0.62);
     display: grid;
     place-items: center;
     z-index: 150;
@@ -61,9 +61,9 @@
     width: 420px;
     background: var(--bg-1);
     border: 1px solid var(--line);
-    border-radius: 14px;
+    border-radius: 10px;
     padding: 18px;
-    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
   }
   h3 {
     margin: 0 0 8px;

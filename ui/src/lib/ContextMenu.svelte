@@ -67,9 +67,9 @@
     min-width: 210px;
     background: var(--bg-2);
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: var(--radius);
     padding: 4px;
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+    box-shadow: 0 12px 40px rgba(8, 9, 10, 0.6);
   }
   .item {
     width: 100%;
@@ -80,10 +80,19 @@
     border-radius: 6px;
   }
   .item:hover:not(:disabled) {
-    background: var(--accent-soft);
+    background: var(--bg-3);
+  }
+  .item:hover:not(:disabled) .ic {
+    color: var(--accent);
+  }
+  .item.danger:hover:not(:disabled) {
+    background: var(--err-soft);
+  }
+  .item.danger .ic {
+    color: var(--err);
   }
   .item.danger {
-    color: #fca5a5;
+    color: var(--err);
   }
   .ic {
     width: 16px;
@@ -97,7 +106,7 @@
   }
   .hint {
     color: var(--text-3);
-    font-size: 11px;
+    font: 10.5px var(--mono);
     margin-left: 16px;
   }
   .sep {

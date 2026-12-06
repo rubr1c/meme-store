@@ -235,7 +235,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.5);
+    background: rgba(8, 9, 10, 0.6);
     display: grid;
     place-items: start center;
     padding-top: 12vh;
@@ -248,8 +248,8 @@
     flex-direction: column;
     background: var(--bg-1);
     border: 1px solid var(--line);
-    border-radius: 14px;
-    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+    border-radius: 10px;
+    box-shadow: 0 20px 60px rgba(8, 9, 10, 0.62);
     overflow: hidden;
   }
   .head {
@@ -272,12 +272,12 @@
     margin: 4px 12px 8px;
     padding: 0 10px;
     border: 1px solid var(--line);
-    border-radius: 9px;
+    border-radius: var(--radius);
     background: var(--bg-2);
     color: var(--text-3);
   }
   .search:focus-within {
-    border-color: var(--accent);
+    border-color: var(--accent-line);
   }
   .search input {
     flex: 1;
@@ -292,10 +292,9 @@
     flex: 1;
   }
   .sep {
-    font-size: 11px;
-    font-weight: 600;
+    font: 600 10.5px/1 var(--mono);
     text-transform: uppercase;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--text-3);
     padding: 8px 8px 4px;
   }
@@ -306,11 +305,11 @@
     justify-content: flex-start;
     gap: 8px;
     padding: 6px 8px;
-    border-radius: 7px;
+    border-radius: var(--radius);
     color: var(--text-2);
   }
   .row.active {
-    background: var(--accent-soft);
+    background: var(--bg-3);
     color: var(--text);
   }
   .indent {
@@ -325,7 +324,7 @@
   }
   .count {
     color: var(--text-3);
-    font-size: 11px;
+    font: 11px var(--mono);
   }
   .box {
     width: 16px;
@@ -337,7 +336,7 @@
     place-items: center;
     font-size: 11px;
     font-weight: 700;
-    color: white;
+    color: var(--accent-fg);
   }
   .box.on,
   .box.some {

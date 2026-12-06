@@ -44,13 +44,27 @@
     { id: "largest", label: "Largest" },
     { id: "random", label: "Random" },
   ];
+
+  // Discord as a quiet status light, not a big button.
+  let dc = $derived.by(() => {
+    const d = store.discord;
+    if (!d || !d.has_token) return { state: "off", label: "Discord", tip: "Connect Discord: import, sync and links" };
+    if (d.sync.last_error) return { state: "bad", label: "Discord", tip: `Discord: ${d.sync.last_error}` };
+    if (d.sync.running) return { state: "busy", label: "Syncing", tip: `Discord: ${d.sync.phase.toLowerCase()} ${d.sync.channel}`.trim() };
+    if (d.connected) return { state: "ok", label: "Discord", tip: "Discord connected. Click for import, sync and backups" };
+    return { state: "off", label: "Discord", tip: "Discord offline. Click to reconnect" };
+  });
 </script>
 
 <header>
-  <div class="brand"><span class="logo">M</span>Meme Store</div>
+  <div class="brand">
+    <span class="mark" aria-hidden="true"><span></span></span>
+    <span class="name">Meme Store</span>
+    <span class="tag">archive</span>
+  </div>
 
   <div class="search">
-    <Icon name="search" />
+    <Icon name="search" size={15} />
     <input
       id="search"
       type="text"
@@ -67,116 +81,195 @@
       }}
     />
     {#if value}
-      <button class="ghost icon" title="Clear" onclick={clear}><Icon name="x" size={14} /></button>
+      <button class="ghost icon" title="Clear search" aria-label="Clear search" onclick={clear}><Icon name="x" size={14} /></button>
+    {:else}
+      <kbd class="hint">/</kbd>
     {/if}
-    <button class="ghost icon" title="Save as smart folder" onclick={saveSearch}><Icon name="bookmark" size={14} /></button>
+    <button class="ghost icon" title="Save as smart folder" aria-label="Save as smart folder" onclick={saveSearch}><Icon name="bookmark" size={14} /></button>
   </div>
 
-  <select bind:value={store.sort} onchange={() => store.search()} title="Sort">
-    {#each sorts as s (s.id)}
-      <option value={s.id}>{s.label}</option>
-    {/each}
-  </select>
-
-  <input
-    class="size"
-    type="range"
-    min="110"
-    max="360"
-    step="10"
-    bind:value={store.tileSize}
-    oninput={() => localStorage.setItem("tileSize", String(store.tileSize))}
-    title="Tile size"
-  />
+  <div class="view">
+    <select bind:value={store.sort} onchange={() => store.search()} title="Sort" aria-label="Sort">
+      {#each sorts as s (s.id)}
+        <option value={s.id}>{s.label}</option>
+      {/each}
+    </select>
+    <label class="size" title="Tile size">
+      <Icon name="grid" size={13} />
+      <input
+        type="range"
+        min="110"
+        max="360"
+        step="10"
+        aria-label="Tile size"
+        bind:value={store.tileSize}
+        oninput={() => localStorage.setItem("tileSize", String(store.tileSize))}
+      />
+    </label>
+  </div>
 
   <div class="spacer"></div>
-  <button onclick={() => (store.showDiscord = true)} title="Discord import, sync and links">
-    <Icon name="discord" />Discord
-    {#if store.discord?.connected}
-      <span class="dot" class:busy={store.discord.sync.running} class:bad={!!store.discord.sync.last_error}></span>
-    {/if}
+
+  <button class="ghost status {dc.state}" onclick={() => (store.showDiscord = true)} title={dc.tip}>
+    <span class="dot"></span>
+    <Icon name="discord" size={14} />{dc.label}
   </button>
-  <button onclick={onNewText} title="Save a copypasta / text meme"><Icon name="text" />New text</button>
-  <button onclick={() => onImport(true)} title="Import a folder (keeps subfolders)"><Icon name="folder-plus" />Import folder</button>
-  <button class="primary" onclick={() => onImport(false)}><Icon name="upload" />Import files</button>
+  <span class="divider"></span>
+  <button class="ghost" onclick={onNewText} title="Save a copypasta / text meme"><Icon name="text" size={15} />New text</button>
+  <button onclick={() => onImport(true)} title="Import a folder (keeps subfolders)"><Icon name="folder-plus" size={15} />Import folder</button>
+  <button class="primary" onclick={() => onImport(false)} title="Import files"><Icon name="upload" size={15} />Import files</button>
 </header>
 
 <style>
   header {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 10px 14px;
+    gap: 8px;
+    height: 52px;
+    padding: 0 12px 0 14px;
     background: var(--bg-1);
     border-bottom: 1px solid var(--line);
   }
   .brand {
     display: flex;
     align-items: center;
-    gap: 8px;
-    font-weight: 700;
-    font-size: 15px;
-    width: 214px;
+    gap: 9px;
+    width: 218px;
+    flex: none;
   }
-  .logo {
-    width: 26px;
-    height: 26px;
-    border-radius: 8px;
-    display: grid;
-    place-items: center;
-    background: linear-gradient(135deg, var(--accent), var(--accent-2));
-    font-family: Impact, sans-serif;
-    font-size: 17px;
-    color: white;
-    text-shadow: 0 0 2px black;
+  /* The mark: an archive box with one lime block filed in the corner. */
+  .mark {
+    width: 20px;
+    height: 20px;
+    border: 1.5px solid var(--text);
+    border-radius: 3px;
+    position: relative;
+    flex: none;
+  }
+  .mark span {
+    position: absolute;
+    right: 2px;
+    bottom: 2px;
+    width: 8px;
+    height: 8px;
+    border-radius: 1px;
+    background: var(--accent);
+  }
+  .name {
+    font-weight: 650;
+    font-size: 14px;
+    letter-spacing: -0.01em;
+  }
+  .tag {
+    font: 500 10px/1 var(--mono);
+    color: var(--text-3);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    padding-top: 2px;
   }
   .search {
-    flex: 1;
-    max-width: 640px;
+    flex: 5 1 0;
+    min-width: 220px;
+    max-width: 720px;
+    height: 34px;
     display: flex;
     align-items: center;
     gap: 2px;
-    background: var(--bg-2);
+    background: var(--bg);
     border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 0 4px 0 10px;
+    border-radius: var(--radius);
+    padding: 0 4px 0 11px;
     color: var(--text-3);
+    transition: border-color 0.12s var(--ease);
+  }
+  .search:hover {
+    border-color: var(--line-strong);
   }
   .search:focus-within {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    border-color: var(--accent-line);
+    color: var(--text-2);
   }
   .search input {
     flex: 1;
+    min-width: 0;
     border: none;
     background: transparent;
-    box-shadow: none;
-    padding: 8px 6px;
+    padding: 7px 6px;
+    color: var(--text);
+  }
+  .search input::placeholder {
+    color: var(--text-3);
+  }
+  .search .hint {
+    margin-right: 4px;
+  }
+  .view {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .view select {
+    height: 30px;
+    padding: 0 8px;
+    font-size: 12px;
+    color: var(--text-2);
+    background: transparent;
+    cursor: pointer;
+  }
+  .view select:hover {
     color: var(--text);
   }
   .size {
-    width: 100px;
-    accent-color: var(--accent);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-3);
+    padding: 0 4px;
+  }
+  .size input {
+    width: 84px;
   }
   .spacer {
-    flex: 1;
+    flex: 1 1 0;
+    min-width: 8px;
+  }
+  .divider {
+    width: 1px;
+    height: 20px;
+    background: var(--line);
+    margin: 0 2px;
+  }
+  .status {
+    font-size: 12px;
+    color: var(--text-2);
+    padding: 5px 9px;
+    gap: 6px;
+  }
+  .status:hover {
+    color: var(--text);
   }
   .dot {
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
-    background: var(--ok);
+    background: var(--text-3);
   }
-  .dot.busy {
+  .status.ok .dot {
     background: var(--accent);
-    animation: pulse 1s ease-in-out infinite alternate;
   }
-  .dot.bad {
+  .status.busy .dot {
+    background: var(--accent);
+    animation: pulse 0.9s ease-in-out infinite alternate;
+  }
+  .status.bad .dot {
     background: var(--warn);
+  }
+  .status.bad {
+    color: var(--warn);
   }
   @keyframes pulse {
     to {
-      opacity: 0.3;
+      opacity: 0.25;
     }
   }
 </style>

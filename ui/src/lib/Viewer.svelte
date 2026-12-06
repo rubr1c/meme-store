@@ -66,7 +66,7 @@
     position: fixed;
     inset: 0;
     z-index: 80;
-    background: rgba(5, 5, 8, 0.94);
+    background: rgba(11, 12, 13, 0.96);
     display: grid;
     grid-template-rows: auto 1fr;
   }
@@ -101,7 +101,7 @@
     line-height: 1.6;
     background: var(--bg-1);
     padding: 24px;
-    border-radius: 12px;
+    border-radius: 10px;
     max-height: calc(100vh - 120px);
     overflow: auto;
   }
@@ -126,6 +126,6 @@
     right: 14px;
   }
   .fav {
-    color: #fbbf24;
+    color: var(--accent);
   }
 </style>

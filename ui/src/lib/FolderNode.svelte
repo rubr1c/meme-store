@@ -67,39 +67,64 @@
 
 <style>
   .row {
+    position: relative;
     width: 100%;
+    height: 28px;
     background: transparent;
     border: 1px solid transparent;
     justify-content: flex-start;
-    padding: 5px 8px;
-    border-radius: 7px;
+    padding: 0 8px;
+    border-radius: var(--radius);
     color: var(--text-2);
-    gap: 5px;
+    gap: 6px;
   }
-  .row:hover {
+  .row > :global(svg) {
+    color: var(--text-3);
+  }
+  .row:hover:not(:disabled) {
     background: var(--bg-2);
+    border-color: transparent;
     color: var(--text);
   }
   .row.active {
     background: var(--accent-soft);
     color: var(--text);
   }
+  .row.active::before {
+    content: "";
+    position: absolute;
+    left: -8px;
+    top: 6px;
+    bottom: 6px;
+    width: 2px;
+    border-radius: 0 2px 2px 0;
+    background: var(--accent);
+  }
+  .row.active > :global(svg) {
+    color: var(--accent);
+  }
   .row.drop-target {
-    border-color: var(--accent);
+    border-color: var(--accent-line);
     background: var(--accent-soft);
+    color: var(--text);
   }
   .row.drop-target.copy {
     border-style: dashed;
   }
   .row.dragged {
-    opacity: 0.45;
+    opacity: 0.4;
   }
   .caret {
     width: 14px;
+    height: 18px;
     display: inline-grid;
     place-items: center;
     color: var(--text-3);
-    transition: transform 0.12s;
+    border-radius: var(--radius-sm);
+    transition: transform 0.14s var(--ease), color 0.12s;
+  }
+  .caret:hover {
+    color: var(--text);
   }
   .caret.open {
     transform: rotate(90deg);
@@ -112,7 +137,7 @@
     white-space: nowrap;
   }
   .count {
+    font: 11px var(--mono);
     color: var(--text-3);
-    font-size: 11px;
   }
 </style>

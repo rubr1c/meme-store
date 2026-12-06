@@ -63,16 +63,16 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    height: 38px;
-    padding: 0 14px;
+    height: 40px;
+    padding: 0 12px 0 16px;
     border-bottom: 1px solid var(--line);
-    background: var(--bg-1);
+    background: var(--bg);
     flex: none;
   }
   .where {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 1px;
     min-width: 0;
     overflow: hidden;
   }
@@ -80,32 +80,45 @@
     padding: 3px 6px;
     font-size: 13px;
     color: var(--text-2);
-    gap: 5px;
+    gap: 6px;
     white-space: nowrap;
   }
   .crumb.last {
     color: var(--text);
     font-weight: 600;
   }
+  .crumb.last :global(svg) {
+    color: var(--accent);
+  }
   span.crumb {
     padding: 3px 0;
   }
   .sep {
     color: var(--text-3);
+    font-family: var(--mono);
   }
   .count {
-    font-size: 12px;
-    margin-left: 8px;
+    font: 11px var(--mono);
+    margin-left: 10px;
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: var(--bg-2);
   }
   .sel {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     font-size: 12px;
     flex: none;
   }
+  .sel > span:first-child:not(.muted) {
+    font: 600 11px var(--mono);
+    color: var(--accent-text);
+    margin-right: 4px;
+  }
   .sel button {
-    padding: 3px 9px;
+    height: 26px;
+    padding: 0 9px;
     font-size: 12px;
     gap: 5px;
   }

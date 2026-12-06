@@ -36,29 +36,29 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    background: var(--bg-3);
-    border: 1px solid var(--line);
-    padding: 8px 14px;
-    border-radius: 10px;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+    background: var(--bg-2);
+    border: 1px solid var(--line-strong);
+    border-left-width: 3px;
+    padding: 8px 14px 8px 12px;
+    border-radius: var(--radius);
+    box-shadow: 0 10px 30px rgba(8, 9, 10, 0.6);
     max-width: 620px;
     pointer-events: auto;
     animation: pop 0.15s ease-out;
   }
   .toast.success {
-    border-color: rgba(34, 197, 94, 0.5);
+    border-left-color: var(--accent);
   }
   .toast.error {
-    border-color: rgba(239, 68, 68, 0.6);
-    color: #fecaca;
+    border-left-color: var(--err);
   }
   .act {
     pointer-events: auto;
     padding: 2px 10px;
     font-weight: 600;
-    color: #c4b5fd;
+    color: var(--accent-text);
     background: transparent;
-    border-color: rgba(196, 181, 253, 0.4);
+    border-color: var(--accent-line);
   }
   @keyframes pop {
     from {

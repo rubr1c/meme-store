@@ -1,21 +1,39 @@
+/* Archive Terminal: graphite surfaces, one acid-lime accent used sparingly. */
 :root {
-  --bg: #0f0f12;
-  --bg-1: #16161b;
-  --bg-2: #1d1d24;
-  --bg-3: #26262f;
-  --line: #2c2c36;
-  --text: #ececf1;
-  --text-2: #a3a3b2;
-  --text-3: #6f6f80;
-  --accent: #a855f7;
-  --accent-2: #ec4899;
-  --accent-soft: rgba(168, 85, 247, 0.16);
-  --ok: #22c55e;
-  --warn: #f59e0b;
-  --err: #ef4444;
-  --discord: #5865f2;
-  --radius: 10px;
+  /* Surfaces */
+  --bg: #111214; /* app background, media wells */
+  --bg-1: #191b1f; /* sidebar, toolbar, inspector */
+  --bg-2: #22252a; /* elevated: inputs, chips, menus */
+  --bg-3: #2a2e34; /* hover on elevated */
+  --line: #30343a;
+  --line-strong: #3b4047;
+
+  /* Text */
+  --text: #e8e9e6;
+  --text-2: #92989d;
+  --text-3: #646a70;
+
+  /* Accent */
+  --accent: #b5f36b;
+  --accent-hover: #c9ff89;
+  --accent-fg: #151a10;
+  --accent-soft: rgba(181, 243, 107, 0.1);
+  --accent-line: rgba(181, 243, 107, 0.45);
+  --accent-text: #c9ff89;
+
+  /* Status (muted, never decorative) */
+  --ok: var(--accent);
+  --warn: #d6b25e;
+  --err: #e0705f;
+  --err-soft: rgba(224, 112, 95, 0.12);
+  --discord: var(--text-2);
+
+  /* Shape and type */
+  --radius: 6px;
+  --radius-sm: 4px;
   --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
   color-scheme: dark;
 }
 
@@ -39,6 +57,11 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+::selection {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
 input,
 textarea,
 select,
@@ -49,21 +72,35 @@ button {
 
 input[type="text"],
 input[type="search"],
+input[type="number"],
+input[type="password"],
 textarea,
 select {
   background: var(--bg-2);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius);
   padding: 6px 9px;
   outline: none;
   user-select: text;
+  transition: border-color 0.12s var(--ease);
+}
+
+input:hover:not(:focus):not(:disabled),
+textarea:hover:not(:focus):not(:disabled),
+select:hover:not(:focus):not(:disabled) {
+  border-color: var(--line-strong);
 }
 
 input:focus,
 textarea:focus,
 select:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+input[type="range"],
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--accent);
 }
 
 textarea {
@@ -72,41 +109,67 @@ textarea {
 }
 
 button {
-  background: var(--bg-3);
+  background: var(--bg-2);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius);
   padding: 6px 12px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   white-space: nowrap;
+  transition:
+    background 0.12s var(--ease),
+    border-color 0.12s var(--ease),
+    color 0.12s var(--ease);
 }
 
-button:hover {
-  background: #30303b;
+button:hover:not(:disabled) {
+  background: var(--bg-3);
+  border-color: var(--line-strong);
+}
+
+button:active:not(:disabled) {
+  transform: translateY(0.5px);
 }
 
 button:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: default;
 }
 
+/* One clear focus ring for everything reachable by keyboard. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: none;
+}
+
 button.primary {
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  border-color: transparent;
-  color: white;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
   font-weight: 600;
 }
 
-button.primary:hover {
-  filter: brightness(1.1);
+button.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 button.danger {
-  background: rgba(239, 68, 68, 0.15);
-  border-color: rgba(239, 68, 68, 0.4);
-  color: #fca5a5;
+  background: var(--err-soft);
+  border-color: rgba(224, 112, 95, 0.35);
+  color: var(--err);
+}
+
+button.danger:hover:not(:disabled) {
+  background: rgba(224, 112, 95, 0.2);
+  border-color: rgba(224, 112, 95, 0.55);
 }
 
 button.ghost {
@@ -114,8 +177,9 @@ button.ghost {
   border-color: transparent;
 }
 
-button.ghost:hover {
-  background: var(--bg-3);
+button.ghost:hover:not(:disabled) {
+  background: var(--bg-2);
+  border-color: transparent;
 }
 
 button.icon {
@@ -130,8 +194,20 @@ button.icon {
   color: var(--text-3);
 }
 
+.mono {
+  font-family: var(--mono);
+}
+
 .selectable {
   user-select: text;
+}
+
+/* Section label: small mono caps, the "archive index" voice. */
+.eyebrow {
+  font: 600 10.5px/1 var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-3);
 }
 
 ::-webkit-scrollbar {
@@ -140,22 +216,39 @@ button.icon {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #2f2f3a;
+  background: #2c3035;
   border-radius: 10px;
-  border: 2px solid transparent;
+  border: 3px solid transparent;
   background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3d3d4a;
+  background: #3b4047;
   background-clip: content-box;
 }
 
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
 kbd {
-  font: 11px var(--font);
-  background: var(--bg-3);
+  font: 10.5px/1.5 var(--mono);
+  color: var(--text-2);
+  background: var(--bg-2);
   border: 1px solid var(--line);
   border-bottom-width: 2px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   padding: 0 4px;
+  min-width: 18px;
+  display: inline-block;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }

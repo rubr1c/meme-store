@@ -88,36 +88,44 @@
     gap: 4px;
     background: var(--bg-2);
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: var(--radius);
     padding: 5px;
   }
   .box.focused {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    border-color: var(--accent-line);
   }
   .chip {
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    background: var(--accent-soft);
-    border: 1px solid rgba(168, 85, 247, 0.4);
-    border-radius: 999px;
+    background: var(--bg-3);
+    border: 1px solid var(--line-strong);
+    color: var(--text);
+    border-radius: var(--radius-sm);
     padding: 0 2px 0 8px;
     font-size: 12px;
+  }
+  .chip::before {
+    content: "#";
+    font-family: var(--mono);
+    color: var(--accent);
+    margin-right: 2px;
+    opacity: 0.8;
   }
   .chip button {
     background: none;
     border: none;
     padding: 1px 2px;
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
   }
   .chip .x {
     opacity: 0.6;
     padding: 3px;
   }
-  .chip .x:hover {
+  .chip .x:hover:not(:disabled) {
     opacity: 1;
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--err-soft);
+    color: var(--err);
   }
   .inputwrap {
     position: relative;
@@ -139,10 +147,10 @@
     z-index: 20;
     background: var(--bg-2);
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: var(--radius);
     padding: 4px;
     margin-top: 4px;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+    box-shadow: 0 10px 30px rgba(8, 9, 10, 0.6);
   }
   .sugg button {
     width: 100%;
@@ -153,6 +161,6 @@
   }
   .sugg button.active,
   .sugg button:hover {
-    background: var(--accent-soft);
+    background: var(--bg-3);
   }
 </style>

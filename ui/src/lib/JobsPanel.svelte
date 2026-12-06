@@ -78,7 +78,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.55);
+    background: rgba(8, 9, 10, 0.62);
     display: grid;
     place-items: center;
     z-index: 120;
@@ -89,7 +89,7 @@
     overflow: auto;
     background: var(--bg-1);
     border: 1px solid var(--line);
-    border-radius: 14px;
+    border-radius: 10px;
     padding: 18px;
   }
   .head,
@@ -122,7 +122,7 @@
     font-size: 12px;
   }
   .bad {
-    color: #fca5a5;
+    color: var(--err);
   }
   .small {
     padding: 3px 8px;
@@ -134,7 +134,7 @@
     font-size: 12px;
   }
   .err {
-    color: #fca5a5;
+    color: var(--err);
     margin-top: 2px;
     word-break: break-word;
   }

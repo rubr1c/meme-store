@@ -232,7 +232,7 @@
   .drop {
     position: fixed;
     inset: 0;
-    background: rgba(10, 10, 14, 0.7);
+    background: rgba(17, 18, 20, 0.82);
     display: grid;
     place-items: center;
     z-index: 50;
@@ -240,7 +240,7 @@
   }
   .drop-card {
     border: 2px dashed var(--accent);
-    border-radius: 18px;
+    border-radius: 10px;
     padding: 48px 64px;
     text-align: center;
     background: var(--bg-1);
