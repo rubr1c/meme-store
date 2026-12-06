@@ -222,6 +222,8 @@ mockIPC(
         ];
       case "copy_discord_links":
         return { copied: args.ids.length, uploading: 0, missing: 0 };
+      case "copy_files":
+        return args.ids.length;
       case "import_status":
         return { running: false, total: 0, done: 0, added: 0, duplicates: 0, skipped: 0, current: "", errors: [] };
       default:

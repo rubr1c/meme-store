@@ -216,6 +216,18 @@
           {#if it.kind === "video"}<span class="badge"><Icon name="video" size={11} />{formatDuration(it.duration_ms)}</span>{/if}
           {#if it.on_discord}<span class="badge discord" title="Also on Discord"><Icon name="discord" size={11} /></span>{/if}
         </div>
+        <!-- Quick copy on hover: no need to select the meme first. Acts on this meme only. -->
+        <div class="quick" onpointerdown={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()} role="toolbar" tabindex="-1">
+          {#if it.kind === "text"}
+            <button onclick={(e) => { e.stopPropagation(); actions.copyText(it.id); }} title="Copy text"><Icon name="copy" size={13} />Copy</button>
+          {:else}
+            <button onclick={(e) => { e.stopPropagation(); actions.copyFiles([it.id]); }} title="Copy the file (Ctrl+V in Discord attaches it)"><Icon name="copy" size={13} />Copy</button>
+            {#if it.kind === "image"}
+              <button class="icon" onclick={(e) => { e.stopPropagation(); actions.copyImage(it.id); }} title="Copy as an image (pastes into anything)" aria-label="Copy image"><Icon name="image" size={13} /></button>
+            {/if}
+            <button class="icon" onclick={(e) => { e.stopPropagation(); actions.copyDiscordLinks([it.id]); }} title="Copy Discord link (no upload)" aria-label="Copy Discord link"><Icon name="link" size={13} /></button>
+          {/if}
+        </div>
         {#if it.favorite}<span class="fav"><Icon name="star" size={14} fill /></span>{/if}
         <button
           class="tick"
@@ -373,6 +385,47 @@
     background: var(--accent);
     border-color: var(--accent);
     color: white;
+  }
+  /* Hover copy buttons, bottom-right (the badges are bottom-left). */
+  .quick {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    display: flex;
+    gap: 4px;
+    opacity: 0;
+    transform: translateY(3px);
+    transition: opacity 0.1s, transform 0.1s;
+    pointer-events: none;
+  }
+  .tile:hover .quick {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+  .quick button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 9px;
+    font-size: 12px;
+    font-weight: 600;
+    border-radius: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    background: rgba(15, 15, 20, 0.85);
+    color: white;
+    backdrop-filter: blur(4px);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+  }
+  .quick button.icon {
+    width: 26px;
+    padding: 0;
+    justify-content: center;
+  }
+  .quick button:hover {
+    background: var(--accent);
+    border-color: var(--accent);
   }
   .picking .textcard,
   .tile.selected .textcard {
