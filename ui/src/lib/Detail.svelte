@@ -96,7 +96,7 @@
         <span class="muted">memes selected</span>
       </div>
       <div class="actions grid3">
-        <button class="primary" onclick={() => actions.copyFiles(store.selectedIds)}><Icon name="copy" size={14} />Copy files</button>
+        <button class="primary" onclick={() => actions.copyFiles(store.selectedIds)}><Icon name="copy" size={14} />Copy all</button>
         <button onclick={() => actions.copyDiscordLinks(store.selectedIds)}><Icon name="link" size={14} />Links</button>
         <button onclick={() => actions.toggleFavorite(store.selectedIds)}><Icon name="star" size={14} />Favorite</button>
       </div>
@@ -172,8 +172,7 @@
         {#if d.kind === "text"}
           <button class="primary wide" onclick={() => actions.copyText(d.id)}><Icon name="copy" size={14} />Copy text</button>
         {:else}
-          <button class="primary wide" onclick={() => actions.copyFiles([d.id])} title="Copy the file. Ctrl+V in Discord attaches it (Ctrl+C)"><Icon name="copy" size={14} />Copy file</button>
-          <button onclick={() => actions.copyImage(d.id)} title="Copy the picture itself (Ctrl+Shift+C)"><Icon name="image" size={14} />Image</button>
+          <button class="primary wide" onclick={() => actions.copyFiles([d.id])} title="Copy. Ctrl+V in Discord attaches it (Ctrl+C)"><Icon name="copy" size={14} />Copy</button>
           <button onclick={() => actions.copyDiscordLinks([d.id])} title="Copy a Discord link, no upload needed (L)"><Icon name="link" size={14} />Link</button>
           <button class="icon" onclick={() => api.revealItem(d.id)} title="Show in Explorer" aria-label="Show in Explorer"><Icon name="external" size={14} /></button>
         {/if}
@@ -290,8 +289,7 @@
 
       <div class="eyebrow">Keys</div>
       <dl class="keys">
-        <dt><kbd>Ctrl</kbd><kbd>C</kbd></dt><dd>copy file</dd>
-        <dt><kbd>Ctrl</kbd><kbd>⇧</kbd><kbd>C</kbd></dt><dd>copy image</dd>
+        <dt><kbd>Ctrl</kbd><kbd>C</kbd></dt><dd>copy</dd>
         <dt><kbd>L</kbd></dt><dd>copy Discord link</dd>
         <dt><kbd>T</kbd> <kbd>F</kbd></dt><dd>tags · favorite</dd>
         <dt><kbd>M</kbd> <kbd>A</kbd></dt><dd>move · add to folder</dd>

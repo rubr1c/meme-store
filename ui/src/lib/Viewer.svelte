@@ -39,8 +39,7 @@
       {#if item.kind === "text"}
         <button onclick={() => actions.copyText(item.id)}><Icon name="copy" />Copy text</button>
       {:else}
-        <button class="primary" onclick={() => actions.copyFiles([item.id])}><Icon name="copy" />Copy file</button>
-        <button onclick={() => actions.copyImage(item.id)}><Icon name="image" />Copy image</button>
+        <button class="primary" onclick={() => actions.copyFiles([item.id])} title="Copy (Ctrl+C)"><Icon name="copy" />Copy</button>
         <button onclick={() => actions.copyDiscordLinks([item.id])}><Icon name="link" />Discord link</button>
       {/if}
       <button class="icon" class:fav={item.favorite} onclick={() => actions.toggleFavorite([item.id])}><Icon name="star" fill={item.favorite} /></button>

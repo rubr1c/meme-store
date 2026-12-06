@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Meme Store: an archive box whose front is a geometric M. -->
+  <rect x="40" y="40" width="944" height="944" rx="212" fill="#111214"/>
+  <g fill="#B5F36B" stroke="#B5F36B" stroke-width="28" stroke-linejoin="round">
+    <!-- lid, with a handle slot -->
+    <path d="M200 250H824V364H200Z"/>
+    <!-- the box front: an M -->
+    <path d="M226 426H372L512 566L652 426H798V774H652V640L512 752L372 640V774H226Z"/>
+  </g>
+  <rect x="428" y="289" width="168" height="36" rx="18" fill="#111214"/>
+</svg>

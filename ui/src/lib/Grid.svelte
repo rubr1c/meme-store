@@ -98,8 +98,7 @@
       ...(isText
         ? [{ label: "Copy text", icon: "copy", hint: "Ctrl+C", action: () => actions.copyText(it.id) }]
         : [
-            { label: many ? `Copy ${ids.length} files` : "Copy file", icon: "copy", hint: "Ctrl+C", action: () => actions.copyFiles(ids) },
-            ...(many ? [] : [{ label: "Copy image", icon: "image", hint: "Ctrl+Shift+C", action: () => actions.copyImage(it.id) }]),
+            { label: many ? `Copy ${ids.length}` : "Copy", icon: "copy", hint: "Ctrl+C", action: () => actions.copyFiles(ids) },
             { label: many ? "Copy Discord links" : "Copy Discord link", icon: "link", hint: "L", action: () => actions.copyDiscordLinks(ids) },
           ]),
       { separator: true },
@@ -219,12 +218,9 @@
         <!-- Quick copy on hover: no need to select the meme first. Acts on this meme only. -->
         <div class="quick" onpointerdown={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()} role="toolbar" tabindex="-1">
           {#if it.kind === "text"}
-            <button onclick={(e) => { e.stopPropagation(); actions.copyText(it.id); }} title="Copy text"><Icon name="copy" size={13} />Copy</button>
+            <button class="icon" onclick={(e) => { e.stopPropagation(); actions.copyText(it.id); }} title="Copy text" aria-label="Copy text"><Icon name="copy" size={13} /></button>
           {:else}
-            <button onclick={(e) => { e.stopPropagation(); actions.copyFiles([it.id]); }} title="Copy the file (Ctrl+V in Discord attaches it)"><Icon name="copy" size={13} />Copy</button>
-            {#if it.kind === "image"}
-              <button class="icon" onclick={(e) => { e.stopPropagation(); actions.copyImage(it.id); }} title="Copy as an image (pastes into anything)" aria-label="Copy image"><Icon name="image" size={13} /></button>
-            {/if}
+            <button class="icon" onclick={(e) => { e.stopPropagation(); actions.copyFiles([it.id]); }} title="Copy (Ctrl+V in Discord attaches it)" aria-label="Copy"><Icon name="copy" size={13} /></button>
             <button class="icon" onclick={(e) => { e.stopPropagation(); actions.copyDiscordLinks([it.id]); }} title="Copy Discord link (no upload)" aria-label="Copy Discord link"><Icon name="link" size={13} /></button>
           {/if}
         </div>

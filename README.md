@@ -27,8 +27,7 @@ The library lives in `%APPDATA%\com.memestore.desktop\library` (shared by dev an
 
   | Key | Action |
   | --- | --- |
-  | `Ctrl+C` | Copy file (paste into Discord to attach it, including videos) |
-  | `Ctrl+Shift+C` | Copy image |
+  | `Ctrl+C` | Copy (paste into Discord to attach it, GIFs and videos included) |
   | `L` | Copy Discord link |
   | `T` | Add tags |
   | `F` | Favorite |

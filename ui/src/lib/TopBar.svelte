@@ -58,7 +58,13 @@
 
 <header>
   <div class="brand">
-    <span class="mark" aria-hidden="true"><span></span></span>
+    <!-- Same symbol as the app icon: an archive box whose front is an M. -->
+    <svg class="mark" viewBox="186 236 652 552" aria-hidden="true">
+      <g fill="currentColor" stroke="currentColor" stroke-width="28" stroke-linejoin="round">
+        <path d="M200 250H824V364H200Z" />
+        <path d="M226 426H372L512 566L652 426H798V774H652V640L512 752L372 640V774H226Z" />
+      </g>
+    </svg>
     <span class="name">Meme Store</span>
     <span class="tag">archive</span>
   </div>
@@ -137,23 +143,11 @@
     width: 218px;
     flex: none;
   }
-  /* The mark: an archive box with one lime block filed in the corner. */
   .mark {
     width: 20px;
-    height: 20px;
-    border: 1.5px solid var(--text);
-    border-radius: 3px;
-    position: relative;
+    height: 17px;
+    color: var(--accent);
     flex: none;
-  }
-  .mark span {
-    position: absolute;
-    right: 2px;
-    bottom: 2px;
-    width: 8px;
-    height: 8px;
-    border-radius: 1px;
-    background: var(--accent);
   }
   .name {
     font-weight: 650;

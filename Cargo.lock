@@ -2235,7 +2235,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "meme-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2252,7 +2252,7 @@ dependencies = [
 
 [[package]]
 name = "meme-discord"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "flate2",
@@ -2271,7 +2271,7 @@ dependencies = [
 
 [[package]]
 name = "meme-media"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "image",
@@ -2284,7 +2284,7 @@ dependencies = [
 
 [[package]]
 name = "meme-ocr"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "image",
@@ -2298,7 +2298,7 @@ dependencies = [
 
 [[package]]
 name = "meme-store"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "arboard",
