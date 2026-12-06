@@ -100,6 +100,7 @@ pub fn run() {
             discord::copy_discord_links,
             discord::discord_download_skipped,
             discord::discord_set_backup_enabled,
+            discord::discord_set_backup_interval,
             discord::discord_backup_now,
             discord::discord_list_backups,
             discord::discord_restore_backup,

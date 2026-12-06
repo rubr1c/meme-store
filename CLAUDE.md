@@ -13,7 +13,7 @@ A Windows desktop app (Rust + Tauri 2, Svelte 5 UI) for the user's meme collecti
   - Every channel is ticked by default, with a "Select all" toggle.
   - Each channel's history is imported once. Checking for new posts is opt-in (`keep_watching`, off by default).
   - Memes added in the app upload in the background to the private **vault** channel (`#vault`).
-  - The library database is **backed up automatically to the vault** (daily and after bursts of changes, last 5 kept), with Restore in the Discord panel.
+  - The library database is **backed up automatically to the vault** (once per interval, **weekly by default**, user-editable 1 to 365 days in the Discord panel, setting `backup_interval_days`; only if something changed; no extra backups after bursts of changes, the user asked for weekly only; last 5 kept), with Restore in the Discord panel.
 - **Big or failing downloads must not block the import.** Files over 25 MB use their own one-at-a-time lane (`download_big`). Failed jobs go to the back of the queue (claim order is `attempts, next_run_at`). The user can set "skip files bigger than N MB" and download the skipped ones later.
 - English-only OCR. Bot built into the app (no separate server). Svelte + TS UI.
 - **The user wants a real installed app pinned to the taskbar,** not `tauri dev`. The first release was installed on 2026-12-06.

@@ -203,7 +203,7 @@ mockIPC(
           ],
           sync: { running: true, phase: "Importing history", channel: "#shitposting", messages_scanned: 2300, queued: 32, last_error: null, last_sync_at: null },
           upload_limit: 50 * 1048576,
-          backup: { enabled: true, last_at: Date.now() - 3 * 3600_000, last_size: 2_400_000, last_error: null, pending_changes: 41 },
+          backup: { enabled: true, interval_days: 7, last_at: Date.now() - 3 * 3600_000, last_size: 2_400_000, last_error: null, pending_changes: 41 },
           skipped: [3, 180 * 1048576],
         };
       case "discord_list_backups":

@@ -14,6 +14,7 @@ use std::io::Write;
 use tokio::io::AsyncWriteExt;
 
 pub const KEY_BACKUP_ENABLED: &str = "backup_enabled";
+const KEY_BACKUP_INTERVAL: &str = "backup_interval_days";
 const KEY_BACKUP_AT: &str = "backup_last_at";
 const KEY_BACKUP_COUNTER: &str = "backup_last_counter";
 const KEY_BACKUP_SIZE: &str = "backup_last_size";
@@ -24,15 +25,15 @@ const PREFIX: &str = "meme-store-backup-";
 /// Backups kept in the vault channel; older ones are deleted.
 const KEEP: usize = 5;
 const HOUR: i64 = 60 * 60 * 1000;
-/// With pending changes, back up at least this often…
-const MAX_AGE: i64 = 24 * HOUR;
-/// …and sooner after a burst of changes (an import, a big tagging session).
-const BURST: i64 = 300;
-const BURST_MIN_GAP: i64 = HOUR;
+const DAY: i64 = 24 * HOUR;
+/// Days between automatic backups unless the user picks another interval.
+pub const DEFAULT_INTERVAL_DAYS: i64 = 7;
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct BackupStatus {
     pub enabled: bool,
+    /// Days between automatic backups.
+    pub interval_days: i64,
     pub last_at: Option<i64>,
     pub last_size: i64,
     pub last_error: Option<String>,
@@ -56,6 +57,7 @@ pub fn status(lib: &Library) -> Result<BackupStatus> {
     let counter = lib.change_counter()?;
     Ok(BackupStatus {
         enabled: lib.get_setting(KEY_BACKUP_ENABLED)?.as_deref() != Some("0"),
+        interval_days: setting_i64(lib, KEY_BACKUP_INTERVAL).filter(|d| (1..=365).contains(d)).unwrap_or(DEFAULT_INTERVAL_DAYS),
         last_at: setting_i64(lib, KEY_BACKUP_AT),
         last_size: setting_i64(lib, KEY_BACKUP_SIZE).unwrap_or(0),
         last_error: lib.get_setting(KEY_BACKUP_ERROR)?.filter(|s| !s.is_empty()),
@@ -67,18 +69,31 @@ pub fn set_enabled(lib: &Library, on: bool) -> Result<()> {
     lib.set_setting(KEY_BACKUP_ENABLED, if on { "1" } else { "0" })
 }
 
+/// Set the days between automatic backups (1 to 365).
+pub fn set_interval_days(lib: &Library, days: i64) -> Result<()> {
+    if !(1..=365).contains(&days) {
+        return Err(anyhow!("the backup interval must be between 1 and 365 days"));
+    }
+    lib.set_setting(KEY_BACKUP_INTERVAL, &days.to_string())
+}
+
 /// Is an automatic backup due now?
 pub fn due(lib: &Library) -> Result<bool> {
     let s = status(lib)?;
-    if !s.enabled || load_settings(lib)?.vault_channel_id.is_none() || s.pending_changes <= 0 {
-        return Ok(false);
+    Ok(load_settings(lib)?.vault_channel_id.is_some() && is_due(&s, now_ms()))
+}
+
+/// One backup per interval, only if something changed since the last one.
+fn is_due(s: &BackupStatus, now: i64) -> bool {
+    if !s.enabled || s.pending_changes <= 0 {
+        return false;
     }
-    let age = s.last_at.map(|t| now_ms() - t).unwrap_or(i64::MAX);
+    let age = s.last_at.map(|t| now - t).unwrap_or(i64::MAX);
     // After a failure, wait an hour before trying again.
-    if s.last_error.is_some() && age < HOUR {
-        return Ok(false);
+    if s.last_error.is_some() {
+        return age >= HOUR;
     }
-    Ok(age >= MAX_AGE || (s.pending_changes >= BURST && age >= BURST_MIN_GAP))
+    age >= s.interval_days * DAY
 }
 
 /// UTC timestamp like `2026-12-06_0415` for file names.
@@ -290,6 +305,27 @@ pub async fn refetch_item(lib: &Library, client: &Client, item_id: i64) -> Resul
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn waits_for_the_interval() {
+        let now = 1_000 * super::DAY;
+        let s = |last_days_ago: Option<i64>, interval: i64, pending: i64| super::BackupStatus {
+            enabled: true,
+            interval_days: interval,
+            last_at: last_days_ago.map(|d| now - d * super::DAY),
+            pending_changes: pending,
+            ..Default::default()
+        };
+        assert!(super::is_due(&s(None, 7, 1), now), "never backed up");
+        assert!(!super::is_due(&s(Some(3), 7, 5000), now), "many changes don't force an early backup");
+        assert!(super::is_due(&s(Some(7), 7, 1), now));
+        assert!(!super::is_due(&s(Some(30), 7, 0), now), "nothing changed");
+        assert!(super::is_due(&s(Some(1), 1, 1), now));
+        let mut failed = s(Some(3), 7, 1);
+        failed.last_error = Some("offline".into());
+        failed.last_at = Some(now - 2 * super::HOUR);
+        assert!(super::is_due(&failed, now), "retry an hour after a failure");
+    }
+
     #[test]
     fn stamps() {
         assert_eq!(super::stamp(0), "1970-01-01_0000");

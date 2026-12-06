@@ -78,7 +78,7 @@ export interface DiscordStatus {
   backup: BackupStatus; skipped: [number, number];
 }
 export interface BackupStatus {
-  enabled: boolean; last_at: number | null; last_size: number; last_error: string | null; pending_changes: number;
+  enabled: boolean; interval_days: number; last_at: number | null; last_size: number; last_error: string | null; pending_changes: number;
 }
 export interface BackupEntry { message_id: string; filename: string; size: number; created_at: number }
 
@@ -140,6 +140,7 @@ export const api = {
   discordRescanChannel: (channelId: string) => invoke<void>("discord_rescan_channel", { channelId }),
   discordDownloadSkipped: () => invoke<number>("discord_download_skipped"),
   discordSetBackupEnabled: (enabled: boolean) => invoke<void>("discord_set_backup_enabled", { enabled }),
+  discordSetBackupInterval: (days: number) => invoke<void>("discord_set_backup_interval", { days }),
   discordBackupNow: () => invoke<BackupStatus>("discord_backup_now"),
   discordListBackups: () => invoke<BackupEntry[]>("discord_list_backups"),
   discordRestoreBackup: (messageId: string) => invoke<number>("discord_restore_backup", { messageId }),

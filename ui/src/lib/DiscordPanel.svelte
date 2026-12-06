@@ -128,6 +128,31 @@
     store.refreshDiscord();
   }
 
+  async function saveInterval(el: HTMLInputElement) {
+    const days = Math.round(Number(el.value));
+    if (!Number.isFinite(days) || days < 1 || days > 365) {
+      toast("Pick between 1 and 365 days", "error");
+      el.value = String(store.discord?.backup.interval_days ?? 7);
+      return;
+    }
+    try {
+      await api.discordSetBackupInterval(days);
+      toast(days === 1 ? "Backing up every day" : `Backing up every ${days} days`, "success");
+    } catch (e) {
+      toast(String(e), "error");
+    }
+    store.refreshDiscord();
+  }
+
+  function nextBackup(b: { last_at: number | null; interval_days: number; pending_changes: number }): string {
+    if (b.pending_changes <= 0) return "next one after your next change";
+    if (!b.last_at) return "next one soon";
+    const left = b.last_at + b.interval_days * 86_400_000 - Date.now();
+    if (left <= 0) return "next one soon";
+    const days = Math.ceil(left / 86_400_000);
+    return days === 1 ? "next one within a day" : `next one in ${days} days`;
+  }
+
   async function findBackups() {
     loadingBackups = true;
     try {
@@ -307,16 +332,30 @@
       <!-- 4. Backup -->
       <section>
         <div class="step">4 · Backup of tags, folders and text</div>
-        <label class="check">
-          <input type="checkbox" checked={st.backup.enabled} disabled={!settings.vault_channel_id} onchange={(e) => toggleBackups(e.currentTarget.checked)} />
-          Back up my library to the vault channel automatically (daily, and after big changes)
-        </label>
+        <div class="check interval">
+          <label class="check inline">
+            <input type="checkbox" checked={st.backup.enabled} disabled={!settings.vault_channel_id} onchange={(e) => toggleBackups(e.currentTarget.checked)} />
+            Back up my library to the vault channel automatically every
+          </label>
+          <input
+            class="num days"
+            type="number"
+            min="1"
+            max="365"
+            value={st.backup.interval_days}
+            disabled={!st.backup.enabled || !settings.vault_channel_id}
+            onchange={(e) => saveInterval(e.currentTarget)}
+            onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+            aria-label="Days between backups"
+          />
+          <span>{st.backup.interval_days === 1 ? "day" : "days"}</span>
+        </div>
         <div class="row note">
           <span class="faint small nomargin">
             {#if !st.settings.vault_channel_id}
               Choose a vault channel and save first.
             {:else if st.backup.last_at}
-              Last backup: {ago(st.backup.last_at)}{st.backup.last_size ? ` · ${formatBytes(st.backup.last_size)}` : ""}{st.backup.pending_changes > 0 ? ` · ${st.backup.pending_changes.toLocaleString()} changes since` : " · up to date"}
+              Last backup: {ago(st.backup.last_at)}{st.backup.last_size ? ` · ${formatBytes(st.backup.last_size)}` : ""}{st.backup.pending_changes > 0 ? ` · ${st.backup.pending_changes.toLocaleString()} changes since` : " · up to date"}{st.backup.enabled ? ` · ${nextBackup(st.backup)}` : ""}
             {:else}
               No backup yet.
             {/if}
@@ -467,6 +506,10 @@
   }
   .check.inline {
     margin-top: 0;
+  }
+  .num.days {
+    width: 64px;
+    padding: 2px 6px;
   }
   .num {
     width: 80px;

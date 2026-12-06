@@ -56,7 +56,7 @@ What happens next:
   - The *Jobs* panel lists downloads that gave up, with *Retry*.
 - **New posts** (optional): tick *Keep checking these channels* to pick up new posts every 2 minutes while the app is open.
 - **Vault uploads**: memes you add locally are uploaded one at a time to the vault channel, so every meme has a Discord copy. Files over the server's upload limit stay local.
-- **Backups**: your library database (tags, folders, text in images, Discord links) is backed up to the vault channel daily and after big changes; the last 5 are kept. Meme files are already on Discord. On a new PC: connect the bot, pick the same server and vault, then *Restore…*; missing files are downloaded again from Discord.
+- **Backups**: your library database (tags, folders, text in images, Discord links) is backed up to the vault channel once a week (change the number of days in the Discord panel; it skips the backup if nothing changed); the last 5 are kept. Meme files are already on Discord. On a new PC: connect the bot, pick the same server and vault, then *Restore…*; missing files are downloaded again from Discord.
 - **Copy Discord link**: copies a working link to the meme with no upload. Expired links are refreshed through Discord's `attachments/refresh-urls` endpoint first. *Copy message link* (in the detail panel) gives a link that never expires.
 
 ## Layout

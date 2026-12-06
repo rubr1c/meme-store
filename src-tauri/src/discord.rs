@@ -269,6 +269,13 @@ pub async fn discord_set_backup_enabled(state: State<'_, AppState>, enabled: boo
 }
 
 #[tauri::command]
+pub async fn discord_set_backup_interval(state: State<'_, AppState>, days: i64) -> CmdResult<()> {
+    backup::set_interval_days(&state.lib, days)?;
+    state.discord.wake.notify_one();
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn discord_backup_now(state: State<'_, AppState>) -> CmdResult<BackupStatus> {
     let client = require_client(&state)?;
     Ok(backup::backup_now(&state.lib, &client, current_upload_limit(&state)).await?)
