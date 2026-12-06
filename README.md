@@ -14,6 +14,8 @@ npm run tauri dev       # development
 npm run tauri build     # installer in target/release/bundle/nsis
 ```
 
+To install or update the app from the newest build, run `update.cmd` (double-click it). It closes the app, copies `library.db` to `backups-before-update`, installs the new build silently over the old one and starts it again. A log goes to `%APPDATA%\com.memestore.desktop\update.log`.
+
 The library lives in `%APPDATA%\com.memestore.desktop\library` (shared by dev and release builds; the schema is upgraded automatically on start). It holds `library.db`, plus `media/` and `thumbs/`, where files are stored by content hash so duplicates are only stored once.
 
 ## Using it
@@ -30,12 +32,14 @@ The library lives in `%APPDATA%\com.memestore.desktop\library` (shared by dev an
   | `L` | Copy Discord link |
   | `T` | Add tags |
   | `F` | Favorite |
+  | `M` | Move to a folder |
+  | `A` | Add to more folders (no second copy of the file) |
   | `Enter` | Open viewer |
   | `Del` | Delete |
   | `/` | Search |
 
 - **Text in images (OCR)**: every new image and video is scanned in the background, and the normal search box finds memes by that text. Tags are only the ones you add yourself. You can fix the text by hand in the detail panel.
-- **Moving memes**: drag selected memes onto a folder in the sidebar. Moving or renaming folders never affects Discord links.
+- **Folders**: a meme can be in any number of folders while its file is stored once. Press `M` (or right-click → *Move to folder…*) to move, `A` to add to more folders; type to find a folder or create one. Or drag memes onto a sidebar folder: drop to move, hold `Ctrl` to add. Folders can be dragged into other folders, or onto the *Folders* heading to go to the top level. Every folder change can be undone from the message at the bottom. Moving, renaming or deleting folders never affects Discord links.
 
 ## Discord
 

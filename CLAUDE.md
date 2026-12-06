@@ -7,6 +7,8 @@ A Windows desktop app (Rust + Tauri 2, Svelte 5 UI) for the user's meme collecti
 - **The app is the main place for memes from now on.** The Discord server was where memes used to live. Its history is imported once, and after that Discord is only the online copy / database. The user's upload speed is bad, so links to existing Discord copies are preferred over re-uploading.
 - **Tags are manual only.** Text read from images (OCR) is searched directly by the normal search box. The automatic OCR keyword tags were removed (migration 002) because they duplicated the text. Don't add automatic tags back.
 - **Folders are the user's own.** The import puts memes into `Discord › #channel` folders, but the user moves them freely, keeps some channel folders and deletes others. Moving, renaming or deleting folders must never break the Discord link: links live on the item (`discord_refs.item_id`), never on folders. The sync never moves an item that is already in a folder.
+- **A meme can be in many folders, stored once** (migration 003, table `item_folders`; `items.folder_id` is no longer used). "Move" takes it out of the folder being viewed (its whole subtree), or out of every folder when viewing All, then puts it in the target. "Add" only adds. Deleting a folder hands its memes to the parent folder (top-level: they become unfiled if in no other folder). Every folder change offers Undo (memberships snapshot + `set_memberships`).
+- **UX the user asked for:** a short right-click menu (no long lists of folders in it) and easy moving between folders: the folder picker (`M` move, `A` add, type to search or create), dragging onto a sidebar folder (drop = move, Ctrl+drop = add; folders drag onto folders, or onto the "Folders" heading for top level), and a location bar with selection actions.
 - **Discord setup:**
   - Every channel is ticked by default, with a "Select all" toggle.
   - Each channel's history is imported once. Checking for new posts is opt-in (`keep_watching`, off by default).
@@ -14,16 +16,20 @@ A Windows desktop app (Rust + Tauri 2, Svelte 5 UI) for the user's meme collecti
   - The library database is **backed up automatically to the vault** (daily and after bursts of changes, last 5 kept), with Restore in the Discord panel.
 - **Big or failing downloads must not block the import.** Files over 25 MB use their own one-at-a-time lane (`download_big`). Failed jobs go to the back of the queue (claim order is `attempts, next_run_at`). The user can set "skip files bigger than N MB" and download the skipped ones later.
 - English-only OCR. Bot built into the app (no separate server). Svelte + TS UI.
-- **The user wants a real installed app pinned to the taskbar,** not `tauri dev`.
+- **The user wants a real installed app pinned to the taskbar,** not `tauri dev`. The first release was installed on 2026-12-06.
+- **Every change, in this chat or any later one, ends with a rebuilt release installed on the user's PC** (steps below) and a commit pushed to GitHub.
 
 ## Release and migration rules (important)
 
-- **Don't build a release until the user says so.** The user is still making changes.
-- **After the first release, every change gets a new release build:** `npm run tauri build`, then the NSIS installer in `target/release/bundle/nsis/`. Tell the user to run the installer; it upgrades in place.
+- **After every change: bump the version, build, install, commit, push.**
+  1. Bump the patch version in `src-tauri/tauri.conf.json`, `Cargo.toml` (`[workspace.package]`) and `package.json`, so the installed version shows which build it is.
+  2. `cargo test --workspace`, `npm run check`, then `npm run tauri build` (run it in the background; it takes several minutes). The NSIS installer lands in `target/release/bundle/nsis/`.
+  3. Install it with the updater: `explorer.exe C:\Users\aliza\Programming\meme-store\update.cmd`. It must go through Explorer (see the sandbox note below). `scripts/update.ps1` closes the app, copies `library.db` to `%APPDATA%\com.memestore.desktop\backups-before-update\<time>\` (last 10 kept), runs the installer with `/S`, and starts the app again. It logs to `%APPDATA%\com.memestore.desktop\update.log`; read that log to confirm it worked. The user can also double-click `update.cmd`.
+  4. Commit and push to `origin main` (https://github.com/rubr1c/meme-store). Commit regularly during work too, not only at the end. Never commit secrets (the bot token is in the Windows Credential Manager, not in files).
 - Dev and release use the **same data folder**: `%APPDATA%\com.memestore.desktop\library` (`library.db`, `media/`, `thumbs/`). They share the identifier `com.memestore.desktop`, so switching between them needs no data move. Don't change the identifier.
 - **Schema changes go in a new numbered migration only.** Add `crates/core/migrations/00N_*.sql` and append it to `MIGRATIONS` in `crates/core/src/db.rs`; it can take an optional Rust `after` step. Never edit or reorder a migration that has shipped. Migrations run at startup inside a transaction, and the version is stored in `PRAGMA user_version`. An app older than the library refuses to open it.
 - Every migration needs a test in the style of `db::tests::migrates_v1_library`: build the old schema with realistic rows, migrate, and check the data.
-- Before the first launch of a build that adds a migration, copy the user's `library.db` (plus `-wal`/`-shm`) to `%APPDATA%\com.memestore.desktop\backups-before-migration\` as a safety net.
+- The app backs up the database by itself before running any migration, to `library/backups/before-schema-N-<time>.db`. The updater also copies it before every install. After installing a build with a migration, check the real DB's `PRAGMA user_version` with `node:sqlite` (read-only).
 - The app must be closed before installing a release; the installer replaces the exe.
 
 ## Working on it
