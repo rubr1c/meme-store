@@ -47,7 +47,11 @@
       <span class="faint ellipsis name">{up.name}</span>
       <span class="bar"><span style:width="{pct}%"></span></span>
       <span class="num">{Math.floor(pct)}%</span>
-      <span class="faint num">{formatBytes(up.sent)} / {formatBytes(up.total)}{up.rate >= 1024 ? ` · ${formatBytes(up.rate)}/s · ${timeLeft(up.total - up.sent, up.rate)}` : ""}</span>
+      {#if up.sent >= up.total}
+        <span class="faint">waiting for Discord…</span>
+      {:else}
+        <span class="faint num">{formatBytes(up.sent)} / {formatBytes(up.total)}{up.rate >= 1024 ? ` · ${formatBytes(up.rate)}/s · ${timeLeft(up.total - up.sent, up.rate)}` : ""}</span>
+      {/if}
       {#if more > 0}<span class="faint">+{more} more</span>{/if}
     </span>
   {/if}

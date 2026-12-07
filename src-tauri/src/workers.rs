@@ -259,7 +259,9 @@ impl Ctx {
             }
         });
         let result = meme_discord::sync::upload_item(&self.lib, &client, id, limit).await;
+        // Wait until the ticker has really stopped, so no late "99%" lands after the "done".
         ticker.abort();
+        let _ = ticker.await;
         let _ = self.app.emit("upload-progress", UploadShown { id, name, sent: 0, total: 0, active: false });
         result?;
         let _ = self.app.emit("library-changed", ());

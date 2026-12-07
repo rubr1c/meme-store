@@ -390,7 +390,9 @@ impl Client {
         let stream = futures_util::stream::iter(chunks.into_iter().enumerate().map(move |(i, c)| {
             p.tick();
             if let Some(s) = &shown {
-                s.sent.store((i * CHUNK) as u64, Relaxed);
+                // The last chunk handed over means the whole file is on its way.
+                let sent = if i + 1 == total { len } else { (i * CHUNK) as u64 };
+                s.sent.store(sent, Relaxed);
             }
             if i + 1 == total {
                 p.finish();

@@ -24,6 +24,7 @@
   let textDialogBody = $state("");
 
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let uploadTimer: ReturnType<typeof setTimeout> | undefined;
   function scheduleRefresh(ms = 400) {
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(() => store.refreshAll(), ms);
@@ -116,7 +117,10 @@
       listen("library-changed", () => scheduleRefresh()),
       listen<{ id: number; name: string; sent: number; total: number; active: boolean }>("upload-progress", (e) => {
         const p = e.payload;
+        clearTimeout(uploadTimer);
         if (!p.active) return void (store.upload = null);
+        // Updates come every 0.4 s while an upload runs; if they stop, so does the bar.
+        uploadTimer = setTimeout(() => (store.upload = null), 4000);
         const now = performance.now();
         const prev = store.upload?.id === p.id && p.sent >= store.upload.sent ? store.upload : null;
         // Smoothed speed, so the time left doesn't jump around.
