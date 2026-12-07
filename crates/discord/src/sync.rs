@@ -664,20 +664,44 @@ pub async fn fresh_link(lib: &Library, client: Option<&Client>, item_id: i64) ->
     if !needs_refresh {
         return Ok(LinkResult::Ready { url: r.cdn_url });
     }
-    let client = client.ok_or_else(|| anyhow::anyhow!("connect the Discord bot in Settings to refresh links"))?;
-    let fresh = client.refresh_urls(std::slice::from_ref(&r.cdn_url)).await?;
-    let url = match fresh.into_iter().next() {
-        Some(f) => f.refreshed,
-        None => {
-            // Fall back to re-reading the message.
-            let msg = client.message(&r.channel_id, &r.message_id).await?;
-            msg.attachments
-                .into_iter()
-                .find(|a| a.id == r.attachment_id)
-                .map(|a| a.url)
-                .ok_or_else(|| anyhow::anyhow!("the file is no longer on Discord"))?
+    // The saved link still works for a while: on a slow line, copy it rather than make the
+    // user wait for the refresh.
+    let still_valid = r.url_expires_at.map(|e| e > now_ms() + 60 * 1000).unwrap_or(false);
+    let Some(client) = client else {
+        if still_valid {
+            return Ok(LinkResult::Ready { url: r.cdn_url });
         }
+        anyhow::bail!("connect the Discord bot in Settings to refresh links");
     };
-    set_ref_url(lib, r.id, &url)?;
-    Ok(LinkResult::Ready { url })
+    let refresh = async {
+        let fresh = client.refresh_urls(std::slice::from_ref(&r.cdn_url)).await?;
+        anyhow::Ok(match fresh.into_iter().next() {
+            Some(f) => f.refreshed,
+            None => {
+                // Fall back to re-reading the message.
+                let msg = client.message(&r.channel_id, &r.message_id).await?;
+                msg.attachments
+                    .into_iter()
+                    .find(|a| a.id == r.attachment_id)
+                    .map(|a| a.url)
+                    .ok_or_else(|| anyhow::anyhow!("the file is no longer on Discord"))?
+            }
+        })
+    };
+    let wait = if still_valid { std::time::Duration::from_secs(4) } else { std::time::Duration::from_secs(20) };
+    match tokio::time::timeout(wait, refresh).await {
+        Ok(Ok(url)) => {
+            set_ref_url(lib, r.id, &url)?;
+            Ok(LinkResult::Ready { url })
+        }
+        Ok(Err(_)) | Err(_) if still_valid => Ok(LinkResult::Ready { url: r.cdn_url }),
+        Ok(Err(e)) => Err(e),
+        Err(_) => anyhow::bail!("Discord didn't answer in time, check your connection and try again"),
+    }
+}
+
+/// [`fresh_link`] for many items at once, in parallel, in the same order.
+pub async fn fresh_links(lib: &Library, client: Option<&Client>, ids: &[i64]) -> Result<Vec<LinkResult>> {
+    let all = futures_util::future::join_all(ids.iter().map(|id| fresh_link(lib, client, *id))).await;
+    all.into_iter().collect()
 }

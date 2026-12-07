@@ -425,8 +425,8 @@ pub async fn copy_discord_links(state: State<'_, AppState>, ids: Vec<i64>) -> Cm
     let client = state.discord.client();
     let mut urls = Vec::new();
     let (mut uploading, mut missing) = (0, 0);
-    for id in &ids {
-        match sync::fresh_link(&state.lib, client.as_ref(), *id).await? {
+    for link in sync::fresh_links(&state.lib, client.as_ref(), &ids).await? {
+        match link {
             LinkResult::Ready { url } => urls.push(url),
             LinkResult::Uploading => uploading += 1,
             LinkResult::NotOnDiscord => missing += 1,

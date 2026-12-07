@@ -295,6 +295,7 @@ export interface Toast {
 }
 
 export const toasts = $state<Toast[]>([]);
+let copyingLinks = false;
 let toastSeq = 0;
 const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
@@ -377,6 +378,10 @@ export const actions = {
   },
   async copyDiscordLinks(ids: number[]) {
     if (!ids.length) return;
+    // Clicking again while a copy is still running does nothing (no pile of toasts later).
+    if (copyingLinks) return;
+    copyingLinks = true;
+    const slow = setTimeout(() => toast("Getting the Discord link…", "info", 2000), 300);
     try {
       const r = await api.copyDiscordLinks(ids);
       const parts: string[] = [];
@@ -387,6 +392,9 @@ export const actions = {
       if (r.uploading) store.refreshJobs();
     } catch (e) {
       toast(String(e), "error");
+    } finally {
+      clearTimeout(slow);
+      copyingLinks = false;
     }
   },
   async copyImage(id: number) {
