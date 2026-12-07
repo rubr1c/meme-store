@@ -214,6 +214,10 @@ pub async fn import_paths(
     folder_id: Option<i64>,
     tags: Vec<String>,
 ) -> CmdResult<()> {
+    start_import(app, &state, paths, folder_id, tags)
+}
+
+fn start_import(app: AppHandle, state: &AppState, paths: Vec<String>, folder_id: Option<i64>, tags: Vec<String>) -> CmdResult<()> {
     {
         let mut p = state.import.lock().unwrap();
         if p.running {
@@ -221,8 +225,97 @@ pub async fn import_paths(
         }
         *p = ImportProgress { running: true, ..Default::default() };
     }
-    import::spawn(app, &state, paths, folder_id, tags);
+    import::spawn(app, state, paths, folder_id, tags);
     Ok(())
+}
+
+// ------------------------------------------------------------------ links & paste
+
+/// Queue a download for every link in `text` (X posts, picture/video links, video sites).
+/// Returns how many were queued; links already downloading are skipped.
+#[tauri::command]
+pub async fn import_links(state: State<'_, AppState>, text: String, folder_id: Option<i64>, tags: Vec<String>) -> CmdResult<usize> {
+    let links = meme_fetch::find_links(&text);
+    if links.is_empty() {
+        return Err(CmdError("no link found: paste a link like https://x.com/someone/status/123".into()));
+    }
+    queue_links(&state, &links, folder_id, &tags)
+}
+
+fn queue_links(state: &AppState, links: &[String], folder_id: Option<i64>, tags: &[String]) -> CmdResult<usize> {
+    let mut n = 0;
+    {
+        let conn = state.lib.conn();
+        for url in links {
+            if jobs::has_pending_url(&conn, jobs::FETCH, url)? {
+                continue;
+            }
+            jobs::enqueue(&conn, jobs::FETCH, None, serde_json::json!({ "url": url, "folder_id": folder_id, "tags": tags }))?;
+            n += 1;
+        }
+    }
+    state.jobs_notify.notify_waiters();
+    Ok(n)
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PasteResult {
+    /// Copied files are being imported (progress comes as import-progress events).
+    Files { count: usize },
+    /// Links queued for download (0 when they were already downloading).
+    Links { count: usize },
+    Image { id: i64, added: bool },
+    /// Plain text: the UI offers to save it as a text meme.
+    Text { text: String },
+    Nothing,
+}
+
+/// Ctrl+V in the app: import whatever is on the clipboard into the folder being viewed.
+#[tauri::command]
+pub async fn paste_import(app: AppHandle, state: State<'_, AppState>, folder_id: Option<i64>) -> CmdResult<PasteResult> {
+    let clip = tokio::task::spawn_blocking(clipboard::read).await.map_err(|e| CmdError(e.to_string()))??;
+    match clip {
+        clipboard::Clip::Files(paths) => {
+            let count = paths.len();
+            start_import(app, &state, paths, folder_id, vec![])?;
+            Ok(PasteResult::Files { count })
+        }
+        clipboard::Clip::Links(text) => {
+            let count = queue_links(&state, &meme_fetch::find_links(&text), folder_id, &[])?;
+            Ok(PasteResult::Links { count })
+        }
+        clipboard::Clip::Image { width, height, mut rgba } => {
+            let lib = state.lib.clone();
+            let out = tokio::task::spawn_blocking(move || -> anyhow::Result<library::AddOutcome> {
+                // Some apps put pictures on the clipboard with every pixel's alpha at 0.
+                if rgba.chunks_exact(4).all(|p| p[3] == 0) {
+                    rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+                }
+                let img = image::RgbaImage::from_raw(width, height, rgba).ok_or_else(|| anyhow::anyhow!("the copied picture is damaged"))?;
+                let stamp = now_ms();
+                let tmp = lib.storage.tmp_path(&format!("paste-{stamp}.png"));
+                if let Some(dir) = tmp.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                img.save_with_format(&tmp, image::ImageFormat::Png)?;
+                let stored = lib.storage.ingest_tmp(&tmp)?;
+                lib.register_stored(
+                    &stored,
+                    &library::AddOptions { folder_id, source_name: Some(format!("pasted_{stamp}.png")), ..Default::default() },
+                )
+            })
+            .await
+            .map_err(|e| CmdError(e.to_string()))??;
+            if out.created {
+                crate::discord::queue_uploads_if_on(&state.lib);
+            }
+            state.jobs_notify.notify_waiters();
+            Ok(PasteResult::Image { id: out.item_id, added: out.created })
+        }
+        clipboard::Clip::Text(text) => Ok(PasteResult::Text { text }),
+        clipboard::Clip::Empty => Ok(PasteResult::Nothing),
+    }
 }
 
 #[tauri::command]

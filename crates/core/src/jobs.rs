@@ -14,6 +14,8 @@ pub const DOWNLOAD_BIG: &str = "download_big";
 /// Download a meme's file again from its Discord copy (e.g. after restoring a backup).
 pub const REFETCH: &str = "refetch";
 pub const UPLOAD: &str = "upload";
+/// Download a meme from a link (X post, picture/video link, video site). Payload: `{url, folder_id, tags}`.
+pub const FETCH: &str = "fetch";
 
 const BASE_DELAY_MS: i64 = 2_000;
 const MAX_DELAY_MS: i64 = 30 * 60 * 1000;
@@ -70,6 +72,16 @@ pub fn enqueue(conn: &Connection, kind: &str, item_id: Option<i64>, payload: ser
 }
 
 /// Atomically take the next due job of the given kind.
+/// True when a queued or running job of `kind` already has this `url` in its payload.
+pub fn has_pending_url(conn: &Connection, kind: &str, url: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM jobs WHERE kind = ?1 AND status IN ('queued', 'running')
+                       AND json_extract(payload, '$.url') = ?2)",
+        params![kind, url],
+        |r| r.get(0),
+    )?)
+}
+
 pub fn claim(conn: &Connection, kind: &str) -> Result<Option<Job>> {
     let now = now_ms();
     let job = conn

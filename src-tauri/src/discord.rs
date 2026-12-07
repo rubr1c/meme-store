@@ -86,6 +86,15 @@ async fn connect(discord: &DiscordState, lib: &meme_core::Library, token: &str) 
     Ok(me)
 }
 
+/// Queue vault uploads for new memes now (instead of on the next sync pass), if uploads are on.
+pub fn queue_uploads_if_on(lib: &meme_core::Library) {
+    if sync::load_settings(lib).map(|s| s.auto_upload && s.vault_channel_id.is_some()).unwrap_or(false) {
+        if let Err(e) = sync::queue_uploads(lib) {
+            tracing::error!("queueing uploads: {e:#}");
+        }
+    }
+}
+
 fn set_status(app: &AppHandle, discord: &DiscordState, f: impl FnOnce(&mut SyncStatus)) {
     let snapshot = {
         let mut s = discord.status.lock().unwrap();

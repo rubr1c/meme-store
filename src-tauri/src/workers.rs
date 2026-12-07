@@ -2,7 +2,9 @@
 
 use crate::state::AppState;
 use meme_core::jobs::{self, Failure, Job};
-use meme_core::{Kind, Library};
+use meme_core::library::AddOptions;
+use meme_core::{ItemPatch, Kind, Library};
+use meme_fetch::FetchError;
 use meme_media::{Ffmpeg, MediaKind};
 use serde::Serialize;
 use std::sync::Arc;
@@ -19,26 +21,30 @@ struct ItemUpdated {
 pub fn spawn_all(app: AppHandle, state: &AppState) {
     let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let thumb_workers = (cpus / 2).clamp(1, 6);
-    for _ in 0..thumb_workers {
-        let ctx = Ctx { app: app.clone(), lib: state.lib.clone(), ffmpeg: state.ffmpeg.clone(), notify: state.jobs_notify.clone(), ocr: state.ocr.clone(), discord: state.discord.clone() };
-        tauri::async_runtime::spawn(async move { ctx.run_loop(jobs::THUMB).await });
-    }
-    // OCR is CPU-heavy and the thumbnails matter more for browsing, so keep it to two lanes.
-    for _ in 0..2 {
-        let ctx = Ctx { app: app.clone(), lib: state.lib.clone(), ffmpeg: state.ffmpeg.clone(), notify: state.jobs_notify.clone(), ocr: state.ocr.clone(), discord: state.discord.clone() };
-        tauri::async_runtime::spawn(async move { ctx.run_loop(jobs::OCR).await });
-    }
-    // Discord downloads in parallel; uploads one at a time to spare a slow connection.
-    for (kind, lanes) in [(jobs::DOWNLOAD, 4), (jobs::DOWNLOAD_BIG, 1), (jobs::REFETCH, 3), (jobs::UPLOAD, 1)] {
-        for _ in 0..lanes {
-            let ctx = Ctx {
-                app: app.clone(),
-                lib: state.lib.clone(),
-                ffmpeg: state.ffmpeg.clone(),
-                notify: state.jobs_notify.clone(),
-                ocr: state.ocr.clone(),
-                discord: state.discord.clone(),
-            };
+    let ctx = Ctx {
+        app,
+        lib: state.lib.clone(),
+        ffmpeg: state.ffmpeg.clone(),
+        notify: state.jobs_notify.clone(),
+        ocr: state.ocr.clone(),
+        discord: state.discord.clone(),
+        fetcher: state.fetcher.clone(),
+    };
+    // OCR is CPU-heavy and the thumbnails matter more for browsing, so OCR gets two lanes.
+    // Discord downloads run in parallel; uploads one at a time to spare a slow connection.
+    // Links: two at a time.
+    let lanes = [
+        (jobs::THUMB, thumb_workers),
+        (jobs::OCR, 2),
+        (jobs::DOWNLOAD, 4),
+        (jobs::DOWNLOAD_BIG, 1),
+        (jobs::REFETCH, 3),
+        (jobs::UPLOAD, 1),
+        (jobs::FETCH, 2),
+    ];
+    for (kind, n) in lanes {
+        for _ in 0..n {
+            let ctx = ctx.clone();
             tauri::async_runtime::spawn(async move { ctx.run_loop(kind).await });
         }
     }
@@ -52,6 +58,7 @@ struct Ctx {
     notify: Arc<Notify>,
     ocr: Option<Arc<dyn meme_ocr::OcrEngine>>,
     discord: Arc<crate::discord::DiscordState>,
+    fetcher: Arc<meme_fetch::Fetcher>,
 }
 
 impl Ctx {
@@ -84,6 +91,7 @@ impl Ctx {
             jobs::DOWNLOAD | jobs::DOWNLOAD_BIG => self.download(&job).await,
             jobs::REFETCH => self.refetch(&job).await,
             jobs::UPLOAD => self.upload(&job).await,
+            jobs::FETCH => self.fetch(&job).await,
             other => Err(Failure::Permanent { error: format!("unknown job kind {other}") }),
         };
         let conn = self.lib.conn();
@@ -235,9 +243,115 @@ impl Ctx {
     }
 }
 
+#[derive(Clone, Serialize)]
+struct LinkDone {
+    url: String,
+    ids: Vec<i64>,
+    added: usize,
+}
+
+#[derive(Clone, Serialize)]
+struct LinkFailed {
+    url: String,
+    error: String,
+}
+
+impl Ctx {
+    /// Download a meme from a link, add it to the library and queue its upload to the vault.
+    async fn fetch(&self, job: &Job) -> Result<(), Failure> {
+        let url = job.payload.get("url").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        if url.is_empty() {
+            return Err(Failure::Permanent { error: "bad link job".into() });
+        }
+        let folder_id = job.payload.get("folder_id").and_then(|v| v.as_i64());
+        let tags: Vec<String> = job.payload.get("tags").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let failed = |error: &str| {
+            let _ = self.app.emit("link-failed", LinkFailed { url: url.clone(), error: error.to_string() });
+        };
+
+        let dir = self.lib.storage.tmp_path("");
+        let fetched = match self.fetcher.fetch(&url, &dir, &format!("link{}", job.id)).await {
+            Ok(f) => f,
+            Err(FetchError::Retry(error)) => {
+                if job.attempts >= max_attempts(jobs::FETCH) {
+                    failed(&error);
+                }
+                return Err(Failure::Retry { error, after_ms: None });
+            }
+            Err(FetchError::Failed(error)) => {
+                failed(&error);
+                return Err(Failure::Permanent { error });
+            }
+        };
+
+        let lib = self.lib.clone();
+        let source = url.clone();
+        let stored = tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<i64>, usize)> {
+            let mut ids = Vec::new();
+            let mut added = 0;
+            let mut first_error = None;
+            for file in &fetched.files {
+                let stored = match lib.storage.ingest_tmp(&file.path) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        first_error.get_or_insert(e);
+                        continue;
+                    }
+                };
+                let opts = AddOptions {
+                    folder_id,
+                    tags: tags.clone(),
+                    source_name: Some(file.name.clone()),
+                    created_at: fetched.posted_at,
+                    ..Default::default()
+                };
+                let out = lib.register_stored(&stored, &opts)?;
+                if out.created {
+                    added += 1;
+                    // The post text and the link are searchable and shown in the inspector.
+                    let note = match &fetched.text {
+                        Some(t) => format!("{t}\n\n{source}"),
+                        None => source.clone(),
+                    };
+                    lib.update_item(out.item_id, &ItemPatch { note: Some(note), ..Default::default() })?;
+                }
+                ids.push(out.item_id);
+            }
+            match first_error {
+                Some(e) if ids.is_empty() => Err(e),
+                _ => Ok((ids, added)),
+            }
+        })
+        .await
+        .map_err(|e| Failure::Retry { error: e.to_string(), after_ms: None })?;
+
+        let (ids, added) = match stored {
+            Ok(r) => r,
+            Err(e) => {
+                let error = if format!("{e:#}").contains("unsupported file type") {
+                    "that link isn't a picture or video".to_string()
+                } else {
+                    format!("{e:#}")
+                };
+                failed(&error);
+                return Err(Failure::Permanent { error });
+            }
+        };
+
+        if added > 0 {
+            crate::discord::queue_uploads_if_on(&self.lib);
+        }
+        self.notify.notify_waiters();
+        let _ = self.app.emit("library-changed", ());
+        let _ = self.app.emit("link-imported", LinkDone { url, ids, added });
+        Ok(())
+    }
+}
+
 fn max_attempts(kind: &str) -> i64 {
     match kind {
         jobs::THUMB | jobs::OCR => 3,
+        jobs::FETCH => 6,
         _ => jobs::DEFAULT_MAX_ATTEMPTS,
     }
 }

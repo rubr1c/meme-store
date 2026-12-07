@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/media", "crates/ocr", "crates/discord", "src-tauri"]
+members = ["crates/core", "crates/media", "crates/ocr", "crates/discord", "crates/fetch", "src-tauri"]
 
 [workspace.package]
 edition = "2021"
@@ -11,6 +11,7 @@ meme-core = { path = "crates/core" }
 meme-media = { path = "crates/media" }
 meme-ocr = { path = "crates/ocr" }
 meme-discord = { path = "crates/discord" }
+meme-fetch = { path = "crates/fetch" }
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

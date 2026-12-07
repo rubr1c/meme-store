@@ -13,6 +13,7 @@ pub struct AppState {
     pub jobs_notify: Arc<Notify>,
     pub import: Arc<Mutex<ImportProgress>>,
     pub discord: Arc<crate::discord::DiscordState>,
+    pub fetcher: Arc<meme_fetch::Fetcher>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

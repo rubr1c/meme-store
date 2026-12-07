@@ -35,6 +35,10 @@ pub fn run() {
             let ocr: Option<Arc<dyn meme_ocr::OcrEngine>> = meme_ocr::default_engine().map(Arc::from);
             tracing::info!(engine = ocr.as_ref().map(|e| e.name()).unwrap_or("none"), "OCR");
 
+            let ytdlp = meme_fetch::locate_ytdlp();
+            tracing::info!(ytdlp = ?ytdlp, "link downloads");
+            let fetcher = Arc::new(meme_fetch::Fetcher::new(ytdlp, ffmpeg.as_ref().map(|f| f.ffmpeg.clone())));
+
             let state = AppState {
                 lib,
                 ffmpeg,
@@ -42,6 +46,7 @@ pub fn run() {
                 jobs_notify: Arc::new(Notify::new()),
                 import: Arc::new(Mutex::new(ImportProgress::default())),
                 discord: Arc::new(discord::DiscordState::default()),
+                fetcher,
             };
             workers::spawn_all(app.handle().clone(), &state);
             discord::start(app.handle().clone(), &state);
@@ -83,6 +88,8 @@ pub fn run() {
             commands::clear_failed_jobs,
             commands::import_paths,
             commands::import_status,
+            commands::import_links,
+            commands::paste_import,
             commands::copy_files,
             commands::copy_image,
             commands::copy_text,
