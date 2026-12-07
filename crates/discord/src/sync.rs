@@ -660,12 +660,12 @@ pub async fn fresh_link(lib: &Library, client: Option<&Client>, item_id: i64) ->
         }
         return Ok(LinkResult::NotOnDiscord);
     };
-    let needs_refresh = is_discord_cdn(&r.cdn_url) && r.url_expires_at.map(|e| e < now_ms() + 60 * 60 * 1000).unwrap_or(false);
-    if !needs_refresh {
+    // Links are kept fresh by the daily refresh (`refresh_links_pass`), so a saved link that
+    // still works for a few minutes is copied at once, without asking Discord.
+    let expired = is_discord_cdn(&r.cdn_url) && r.url_expires_at.map(|e| e < now_ms() + 5 * 60 * 1000).unwrap_or(false);
+    if !expired {
         return Ok(LinkResult::Ready { url: r.cdn_url });
     }
-    // The saved link still works for a while: on a slow line, copy it rather than make the
-    // user wait for the refresh.
     let still_valid = r.url_expires_at.map(|e| e > now_ms() + 60 * 1000).unwrap_or(false);
     let Some(client) = client else {
         if still_valid {
@@ -698,6 +698,71 @@ pub async fn fresh_link(lib: &Library, client: Option<&Client>, item_id: i64) ->
         Ok(Err(e)) => Err(e),
         Err(_) => anyhow::bail!("Discord didn't answer in time, check your connection and try again"),
     }
+}
+
+pub const KEY_LINKS_REFRESHED_AT: &str = "discord_links_refreshed_at";
+/// How often all saved links are renewed. Discord links last about 24 h, so a little less
+/// than a day keeps every one of them working.
+pub const LINK_REFRESH_EVERY_MS: i64 = 22 * 60 * 60 * 1000;
+/// Discord renews at most 50 links per request.
+pub const LINK_REFRESH_BATCH: usize = 50;
+
+/// True when the daily link refresh should run.
+pub fn link_refresh_due(lib: &Library) -> bool {
+    let last = lib.get_setting(KEY_LINKS_REFRESHED_AT).ok().flatten().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    now_ms() - last >= LINK_REFRESH_EVERY_MS
+}
+
+/// Saved links of memes that won't last until the next daily pass, soonest first.
+pub fn links_needing_refresh(lib: &Library) -> Result<Vec<(i64, String)>> {
+    let until = now_ms() + LINK_REFRESH_EVERY_MS + 60 * 60 * 1000;
+    let conn = lib.conn();
+    let mut st = conn.prepare(
+        "SELECT id, cdn_url FROM discord_refs
+         WHERE item_id IS NOT NULL AND (url_expires_at IS NULL OR url_expires_at < ?1)
+         ORDER BY url_expires_at",
+    )?;
+    let rows = st.query_map([until], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    let mut out = Vec::new();
+    for r in rows {
+        let (id, url) = r?;
+        if is_discord_cdn(&url) {
+            out.push((id, url));
+        }
+    }
+    Ok(out)
+}
+
+/// Renew one batch of saved links with a single request. Returns how many were renewed.
+pub async fn refresh_link_batch(lib: &Library, client: &Client, batch: &[(i64, String)]) -> Result<usize> {
+    let urls: Vec<String> = batch.iter().map(|(_, u)| u.clone()).collect();
+    let fresh = client.refresh_urls(&urls).await?;
+    let mut done = 0;
+    for f in fresh {
+        // Match on the path: Discord may hand back the original with its query reordered.
+        let key = |u: &str| u.split('?').next().unwrap_or(u).to_string();
+        if let Some((id, _)) = batch.iter().find(|(_, u)| *u == f.original || key(u) == key(&f.original)) {
+            set_ref_url(lib, *id, &f.refreshed)?;
+            done += 1;
+        }
+    }
+    Ok(done)
+}
+
+/// The daily pass: renew every link that would expire before the next one, in batches of 50
+/// spaced `gap` apart so the connection is never busy for long. Stops at the first error
+/// (the next try picks up where it left off, as renewed links no longer need it).
+pub async fn refresh_links_pass(lib: &Library, client: &Client, gap: std::time::Duration) -> Result<usize> {
+    let todo = links_needing_refresh(lib)?;
+    let mut done = 0;
+    for (i, batch) in todo.chunks(LINK_REFRESH_BATCH).enumerate() {
+        if i > 0 {
+            tokio::time::sleep(gap).await;
+        }
+        done += refresh_link_batch(lib, client, batch).await?;
+    }
+    lib.set_setting(KEY_LINKS_REFRESHED_AT, &now_ms().to_string())?;
+    Ok(done)
 }
 
 /// [`fresh_link`] for many items at once, in parallel, in the same order.

@@ -468,3 +468,51 @@ async fn upload_retry_finds_tagged_copy() {
     let message: String = lib.conn().query_row("SELECT message_id FROM discord_refs WHERE item_id = ?1", [item], |r| r.get(0)).unwrap();
     assert_eq!(message, "960");
 }
+
+#[tokio::test]
+async fn daily_link_refresh_renews_expiring_links_in_batches() {
+    let server = MockServer::start().await;
+    let (_d, lib) = lib();
+    let far = meme_core::now_ms() + 3 * 24 * 60 * 60 * 1000;
+    {
+        for i in 0..60 {
+            let item = lib.add_text(&format!("meme {i}"), "body", None, &[]).unwrap();
+            let conn = lib.conn();
+            // Every link expired, except the last 5, which still last 3 days.
+            let (ex, exp) = if i < 55 { ("1".to_string(), 1000i64) } else { (format!("{:x}", far / 1000), far) };
+            conn.execute(
+                "INSERT INTO discord_refs(item_id, guild_id, channel_id, message_id, attachment_id, filename, size, cdn_url, url_expires_at, origin, posted_at)
+                 VALUES (?1, 'g', 'c', ?2, ?3, 'f.gif', 1, ?4, ?5, 'imported', 0)",
+                rusqlite::params![item, format!("m{i}"), format!("a{i}"), format!("https://cdn.discordapp.com/attachments/c/a{i}/f.gif?ex={ex}&is=0&hm=x"), exp],
+            )
+            .unwrap();
+        }
+    }
+    let fresh_ex = format!("{:x}", far / 1000);
+    Mock::given(method("POST"))
+        .and(path("/attachments/refresh-urls"))
+        .respond_with(move |req: &wiremock::Request| {
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            let urls = body["attachment_urls"].as_array().unwrap();
+            assert!(urls.len() <= 50);
+            let out: Vec<_> = urls
+                .iter()
+                .map(|u| {
+                    let u = u.as_str().unwrap();
+                    json!({ "original": u, "refreshed": format!("{}?ex={}&is=1&hm=new", u.split('?').next().unwrap(), fresh_ex) })
+                })
+                .collect();
+            ResponseTemplate::new(200).set_body_json(json!({ "refreshed_urls": out }))
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    assert!(sync::link_refresh_due(&lib));
+    assert_eq!(sync::links_needing_refresh(&lib).unwrap().len(), 55);
+    let client = Client::with_base("token", &server.uri()).unwrap();
+    let n = sync::refresh_links_pass(&lib, &client, std::time::Duration::from_millis(10)).await.unwrap();
+    assert_eq!(n, 55);
+    assert!(sync::links_needing_refresh(&lib).unwrap().is_empty());
+    assert!(!sync::link_refresh_due(&lib));
+}

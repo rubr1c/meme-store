@@ -71,6 +71,30 @@ pub fn start(app: AppHandle, state: &AppState) {
         }
         sync_loop(app, discord, lib, jobs).await;
     });
+    let (discord, lib) = (state.discord.clone(), state.lib.clone());
+    tauri::async_runtime::spawn(links_loop(discord, lib));
+}
+
+/// Once a day, renew the saved Discord links so "Copy link" never has to wait for Discord.
+/// Runs on its own, so a long history import doesn't hold it up.
+async fn links_loop(discord: Arc<DiscordState>, lib: Arc<meme_core::Library>) {
+    // Let the app start up and connect first.
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    loop {
+        let mut wait = Duration::from_secs(30 * 60);
+        if let Some(client) = discord.client() {
+            if sync::link_refresh_due(&lib) {
+                match sync::refresh_links_pass(&lib, &client, Duration::from_secs(20)).await {
+                    Ok(n) => tracing::info!("renewed {n} Discord links"),
+                    Err(e) => {
+                        tracing::warn!("renewing Discord links: {e:#}");
+                        wait = Duration::from_secs(60 * 60);
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(wait).await;
+    }
 }
 
 async fn connect(discord: &DiscordState, lib: &meme_core::Library, token: &str) -> Result<User, ApiError> {
