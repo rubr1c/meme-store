@@ -8,6 +8,14 @@
   let pending = $derived(store.jobStats.filter((s) => s.queued + s.running > 0));
   let failed = $derived(store.jobStats.reduce((n, s) => n + s.failed, 0));
   let imp = $derived(store.importProgress);
+  let up = $derived(store.upload);
+  let uploadsLeft = $derived(store.jobStats.find((s) => s.kind === "upload"));
+
+  function timeLeft(bytes: number, rate: number) {
+    if (rate < 1024) return "";
+    const s = Math.round(bytes / rate);
+    return s < 60 ? `${s} s left` : `${Math.floor(s / 60)} min ${s % 60} s left`;
+  }
 </script>
 
 <footer>
@@ -31,8 +39,22 @@
   {#if store.discord?.sync.running}
     <span class="job"><span class="spin"></span>Discord: {store.discord.sync.phase.toLowerCase()} {store.discord.sync.channel}</span>
   {/if}
+  {#if up}
+    {@const pct = up.total ? Math.min(100, (up.sent / up.total) * 100) : 0}
+    {@const more = (uploadsLeft?.queued ?? 0) + (uploadsLeft?.running ?? 0) - 1}
+    <span class="job" title="Uploading {up.name} to the Discord vault">
+      Uploading
+      <span class="faint ellipsis name">{up.name}</span>
+      <span class="bar"><span style:width="{pct}%"></span></span>
+      <span class="num">{Math.floor(pct)}%</span>
+      <span class="faint num">{formatBytes(up.sent)} / {formatBytes(up.total)}{up.rate >= 1024 ? ` · ${formatBytes(up.rate)}/s · ${timeLeft(up.total - up.sent, up.rate)}` : ""}</span>
+      {#if more > 0}<span class="faint">+{more} more</span>{/if}
+    </span>
+  {/if}
   {#each pending as s (s.kind)}
-    <span class="job"><span class="spin"></span>{labels[s.kind] ?? s.kind}: {(s.queued + s.running).toLocaleString()} left</span>
+    {#if !(up && s.kind === "upload")}
+      <span class="job"><span class="spin"></span>{labels[s.kind] ?? s.kind}: {(s.queued + s.running).toLocaleString()} left</span>
+    {/if}
   {/each}
   <button class="ghost link" class:bad={failed > 0} onclick={() => (store.showJobs = true)}>
     {#if failed}<Icon name="alert" size={12} />{failed} failed{:else}Jobs{/if}
@@ -70,6 +92,13 @@
     display: block;
     height: 100%;
     background: var(--accent);
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .ellipsis.name {
+    max-width: 150px;
   }
   .ellipsis {
     max-width: 200px;

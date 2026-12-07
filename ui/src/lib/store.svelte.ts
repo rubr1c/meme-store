@@ -51,6 +51,8 @@ class AppStore {
   info = $state<LibraryInfo | null>(null);
   jobStats = $state<KindStats[]>([]);
   importProgress = $state<ImportProgress | null>(null);
+  /** The upload to Discord that is running now, with its speed in bytes/s. */
+  upload = $state<{ id: number; name: string; sent: number; total: number; rate: number; at: number } | null>(null);
 
   discord = $state<import("./api").DiscordStatus | null>(null);
   showDiscord = $state(false);

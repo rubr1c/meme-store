@@ -114,6 +114,16 @@
         }
       }),
       listen("library-changed", () => scheduleRefresh()),
+      listen<{ id: number; name: string; sent: number; total: number; active: boolean }>("upload-progress", (e) => {
+        const p = e.payload;
+        if (!p.active) return void (store.upload = null);
+        const now = performance.now();
+        const prev = store.upload?.id === p.id && p.sent >= store.upload.sent ? store.upload : null;
+        // Smoothed speed, so the time left doesn't jump around.
+        const inst = prev && now > prev.at ? ((p.sent - prev.sent) * 1000) / (now - prev.at) : 0;
+        const rate = prev ? (prev.rate ? prev.rate * 0.8 + inst * 0.2 : inst) : 0;
+        store.upload = { id: p.id, name: p.name, sent: p.sent, total: p.total, rate, at: now };
+      }),
       listen<{ url: string; ids: number[]; added: number }>("link-imported", (e) => {
         const { url, ids, added } = e.payload;
         const text = added

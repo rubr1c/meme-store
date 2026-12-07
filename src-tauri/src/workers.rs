@@ -237,10 +237,43 @@ impl Ctx {
         };
         let limit = self.discord.upload_limit.load(std::sync::atomic::Ordering::Relaxed);
         let limit = if limit > 0 { limit } else { meme_discord::client::upload_limit(None) };
-        meme_discord::sync::upload_item(&self.lib, &client, id, limit).await?;
+
+        // Report how far the upload is, for the progress bar in the status bar.
+        let progress = Arc::new(meme_discord::client::UploadProgress::default());
+        let client = client.with_upload_progress(progress.clone());
+        let name = self
+            .lib
+            .get_item(id)
+            .map(|i| if i.summary.title.trim().is_empty() { i.summary.source_name } else { i.summary.title })
+            .unwrap_or_default();
+        let (app, p, shown_name) = (self.app.clone(), progress.clone(), name.clone());
+        let ticker = tauri::async_runtime::spawn(async move {
+            use std::sync::atomic::Ordering::Relaxed;
+            loop {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                let total = p.total.load(Relaxed);
+                if total > 0 {
+                    let shown = UploadShown { id, name: shown_name.clone(), sent: p.sent.load(Relaxed), total, active: true };
+                    let _ = app.emit("upload-progress", shown);
+                }
+            }
+        });
+        let result = meme_discord::sync::upload_item(&self.lib, &client, id, limit).await;
+        ticker.abort();
+        let _ = self.app.emit("upload-progress", UploadShown { id, name, sent: 0, total: 0, active: false });
+        result?;
         let _ = self.app.emit("library-changed", ());
         Ok(())
     }
+}
+
+#[derive(Clone, Serialize)]
+struct UploadShown {
+    id: i64,
+    name: String,
+    sent: u64,
+    total: u64,
+    active: bool,
 }
 
 #[derive(Clone, Serialize)]

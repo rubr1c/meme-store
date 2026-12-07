@@ -121,12 +121,28 @@ pub struct Message {
 
 /// How long an upload may go without sending any bytes before it counts as failed.
 pub const UPLOAD_STALL: Duration = Duration::from_secs(60);
+/// How long to wait for Discord's answer once the whole file is sent.
+pub const UPLOAD_ANSWER_WAIT: Duration = Duration::from_secs(180);
+
+/// How far the current upload is, for a progress bar. Reset at the start of every attempt.
+#[derive(Debug, Default)]
+pub struct UploadProgress {
+    pub sent: std::sync::atomic::AtomicU64,
+    pub total: std::sync::atomic::AtomicU64,
+}
 
 /// Tracks when an upload body last handed bytes to the connection.
 struct Progress {
     start: std::time::Instant,
     last_ms: std::sync::atomic::AtomicU64,
     done: std::sync::atomic::AtomicBool,
+    done_ms: std::sync::atomic::AtomicU64,
+}
+
+/// Why an upload was given up.
+enum Stalled {
+    Sending,
+    Answer,
 }
 
 impl Progress {
@@ -135,23 +151,35 @@ impl Progress {
             start: std::time::Instant::now(),
             last_ms: Default::default(),
             done: Default::default(),
+            done_ms: Default::default(),
         })
     }
-    fn tick(&self) {
-        self.last_ms.store(self.start.elapsed().as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+    fn now_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
     }
-    /// Resolves once the body has sent nothing for `limit` (never, once it is fully sent).
-    async fn stalled(&self, limit: Duration) {
+    fn tick(&self) {
+        self.last_ms.store(self.now_ms(), std::sync::atomic::Ordering::Relaxed);
+    }
+    fn finish(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.done_ms.store(self.now_ms(), Relaxed);
+        self.done.store(true, Relaxed);
+    }
+    /// Resolves once the body has sent nothing for `limit`, or once it is fully sent and
+    /// Discord hasn't answered within `answer`.
+    async fn stalled(&self, limit: Duration, answer: Duration) -> Stalled {
         use std::sync::atomic::Ordering::Relaxed;
         loop {
-            tokio::time::sleep(Duration::from_secs(2).min(limit)).await;
+            tokio::time::sleep(Duration::from_secs(2).min(limit).min(answer)).await;
+            let now = self.now_ms();
             if self.done.load(Relaxed) {
-                // Body is out; waiting for Discord's answer is covered by the read timeout.
-                return std::future::pending().await;
+                if now - self.done_ms.load(Relaxed) >= answer.as_millis() as u64 {
+                    return Stalled::Answer;
+                }
+                continue;
             }
-            let idle = self.start.elapsed().as_millis() as u64 - self.last_ms.load(Relaxed);
-            if idle >= limit.as_millis() as u64 {
-                return;
+            if now - self.last_ms.load(Relaxed) >= limit.as_millis() as u64 {
+                return Stalled::Sending;
             }
         }
     }
@@ -176,6 +204,11 @@ pub struct RefreshedUrl {
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
+    /// Uploads get their own client without a read timeout: reqwest's read timeout keeps
+    /// running while a request body is being sent, so it cut off every upload that took
+    /// longer than a minute (any big video on a slow line). The stall watchdog covers them.
+    upload_http: reqwest::Client,
+    upload_progress: Option<std::sync::Arc<UploadProgress>>,
     token: String,
     base: String,
     max_rate_limit_waits: u32,
@@ -195,14 +228,35 @@ impl Client {
     }
 
     pub fn with_base(token: &str, base: &str) -> Result<Self> {
+        Self::with_read_timeout(token, base, Duration::from_secs(60))
+    }
+
+    /// Like [`Client::with_base`], with another read timeout for API calls and downloads.
+    pub fn with_read_timeout(token: &str, base: &str, read_timeout: Duration) -> Result<Self> {
+        const UA: &str = "DiscordBot (https://github.com/meme-store, 0.1) MemeStore";
         let http = reqwest::Client::builder()
-            .user_agent("DiscordBot (https://github.com/meme-store, 0.1) MemeStore")
+            .user_agent(UA)
             .connect_timeout(Duration::from_secs(15))
             // No overall cap: big videos on a slow line can take many minutes. Instead a
-            // transfer that stops sending data for 60 s counts as failed (and is retried).
-            .read_timeout(Duration::from_secs(60))
+            // download that receives nothing for 60 s counts as failed (and is retried).
+            .read_timeout(read_timeout)
             .build()?;
-        Ok(Self { http, token: token.trim().to_string(), base: base.trim_end_matches('/').to_string(), max_rate_limit_waits: 5 })
+        let upload_http = reqwest::Client::builder().user_agent(UA).connect_timeout(Duration::from_secs(15)).build()?;
+        Ok(Self {
+            http,
+            upload_http,
+            upload_progress: None,
+            token: token.trim().to_string(),
+            base: base.trim_end_matches('/').to_string(),
+            max_rate_limit_waits: 5,
+        })
+    }
+
+    /// A copy of this client whose uploads report how far they are.
+    pub fn with_upload_progress(&self, progress: std::sync::Arc<UploadProgress>) -> Self {
+        let mut c = self.clone();
+        c.upload_progress = Some(progress);
+        c
     }
 
     pub fn http(&self) -> &reqwest::Client {
@@ -222,7 +276,7 @@ impl Client {
                 .request(method.clone(), format!("{}{}", self.base, path))
                 .header(header::AUTHORIZATION, format!("Bot {}", self.token))
                 .timeout(Duration::from_secs(120));
-            let resp = build(req).send().await.map_err(|e| ApiError::Network(e.to_string()))?;
+            let resp = build(req).send().await.map_err(net)?;
             let status = resp.status();
 
             // Pre-emptively wait when this bucket is exhausted.
@@ -322,27 +376,36 @@ impl Client {
         .to_string();
 
         // Feed the file in 64 KB chunks; each chunk pulled means the previous one went out.
+        use std::sync::atomic::Ordering::Relaxed;
         let progress = Progress::new();
         let p = progress.clone();
+        let shown = self.upload_progress.clone();
+        if let Some(s) = &shown {
+            s.sent.store(0, Relaxed);
+            s.total.store(len, Relaxed);
+        }
         const CHUNK: usize = 64 * 1024;
         let chunks: Vec<bytes::Bytes> = (0..bytes.len()).step_by(CHUNK).map(|i| bytes.slice(i..(i + CHUNK).min(bytes.len()))).collect();
         let total = chunks.len();
         let stream = futures_util::stream::iter(chunks.into_iter().enumerate().map(move |(i, c)| {
             p.tick();
+            if let Some(s) = &shown {
+                s.sent.store((i * CHUNK) as u64, Relaxed);
+            }
             if i + 1 == total {
-                p.done.store(true, std::sync::atomic::Ordering::Relaxed);
+                p.finish();
             }
             Ok::<_, std::io::Error>(c)
         }));
         if total == 0 {
-            progress.done.store(true, std::sync::atomic::Ordering::Relaxed);
+            progress.finish();
         }
         let part = reqwest::multipart::Part::stream_with_length(reqwest::Body::wrap_stream(stream), len).file_name(filename.to_string());
         let form = reqwest::multipart::Form::new().text("payload_json", payload).part("files[0]", part);
 
         let path = format!("/channels/{channel_id}/messages");
         let req = self
-            .http
+            .upload_http
             .post(format!("{}{}", self.base, path))
             .header(header::AUTHORIZATION, format!("Bot {}", self.token))
             // Uploads on a slow connection need far longer than API calls.
@@ -350,17 +413,36 @@ impl Client {
             .multipart(form);
         progress.tick();
         let resp = tokio::select! {
-            r = req.send() => r.map_err(|e| ApiError::Network(e.to_string()))?,
-            _ = progress.stalled(stall) => {
-                return Err(ApiError::Network(format!("upload stalled: nothing sent for {} s", stall.as_secs())));
+            r = req.send() => r.map_err(net)?,
+            why = progress.stalled(stall, UPLOAD_ANSWER_WAIT) => {
+                return Err(ApiError::Network(match why {
+                    Stalled::Sending => format!("upload stalled: nothing sent for {} s", stall.as_secs()),
+                    Stalled::Answer => format!("Discord didn't answer within {} s of the upload finishing", UPLOAD_ANSWER_WAIT.as_secs()),
+                }));
             }
         };
+        if let Some(s) = &self.upload_progress {
+            s.sent.store(len, Relaxed);
+        }
         if resp.status() == StatusCode::TOO_MANY_REQUESTS {
             let body: Option<RateLimitBody> = resp.json().await.ok();
             return Err(ApiError::RateLimited(body.map(|b| (b.retry_after * 1000.0) as i64).unwrap_or(1000).max(50)));
         }
         read_body(resp, &path).await
     }
+}
+
+/// A network error with its cause ("error sending request … (timed out)").
+fn net(e: reqwest::Error) -> ApiError {
+    let e = e.without_url();
+    let mut msg = e.to_string();
+    let mut source = std::error::Error::source(&e);
+    while let Some(s) = source {
+        msg.push_str(": ");
+        msg.push_str(&s.to_string());
+        source = s.source();
+    }
+    ApiError::Network(msg)
 }
 
 /// Turn a non-429 response into a value or the matching error.
@@ -376,7 +458,7 @@ async fn read_body<T: DeserializeOwned>(resp: reqwest::Response, path: &str) -> 
             s => ApiError::Http { status: s.as_u16(), body: body.chars().take(300).collect() },
         });
     }
-    let bytes = resp.bytes().await.map_err(|e| ApiError::Network(e.to_string()))?;
+    let bytes = resp.bytes().await.map_err(net)?;
     // 204 No Content (e.g. deletes) parses as `null`, which fits `()`.
     let body: &[u8] = if bytes.is_empty() { b"null" } else { &bytes };
     serde_json::from_slice::<T>(body).map_err(|e| ApiError::Network(format!("bad response: {e}")))
@@ -421,14 +503,17 @@ mod tests {
         let p = Progress::new();
         p.tick();
         let t = std::time::Instant::now();
-        p.stalled(Duration::from_millis(300)).await;
+        assert!(matches!(p.stalled(Duration::from_millis(300), Duration::from_secs(60)).await, Stalled::Sending));
         assert!(t.elapsed() >= Duration::from_millis(300));
 
-        // Once the body is fully sent it never fires.
+        // Once the body is fully sent, only a missing answer makes it fire.
         let p = Progress::new();
-        p.done.store(true, std::sync::atomic::Ordering::Relaxed);
-        let r = tokio::time::timeout(Duration::from_millis(400), p.stalled(Duration::from_millis(50))).await;
+        p.finish();
+        let r = tokio::time::timeout(Duration::from_millis(400), p.stalled(Duration::from_millis(50), Duration::from_secs(60))).await;
         assert!(r.is_err());
+        let p = Progress::new();
+        p.finish();
+        assert!(matches!(p.stalled(Duration::from_millis(50), Duration::from_millis(200)).await, Stalled::Answer));
     }
 
     #[test]

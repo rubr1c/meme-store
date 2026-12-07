@@ -31,6 +31,12 @@ pub fn run() {
                 tracing::warn!("ffmpeg not found: video thumbnails disabled");
             }
             tracing::info!(root = %root.display(), "library opened");
+            // Uploads that ran out of tries (e.g. a bad connection) get another go each start.
+            match meme_core::jobs::retry_failed(&lib.conn(), Some(meme_core::jobs::UPLOAD)) {
+                Ok(n) if n > 0 => tracing::info!("retrying {n} failed uploads"),
+                Ok(_) => {}
+                Err(e) => tracing::error!("retrying failed uploads: {e:#}"),
+            }
 
             let ocr: Option<Arc<dyn meme_ocr::OcrEngine>> = meme_ocr::default_engine().map(Arc::from);
             tracing::info!(engine = ocr.as_ref().map(|e| e.name()).unwrap_or("none"), "OCR");
