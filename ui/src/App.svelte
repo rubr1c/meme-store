@@ -4,7 +4,7 @@
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { open } from "@tauri-apps/plugin-dialog";
   import { api, type ImportProgress } from "./lib/api";
-  import { store, actions, toast } from "./lib/store.svelte";
+  import { store, actions, toast, prompt } from "./lib/store.svelte";
   import Sidebar from "./lib/Sidebar.svelte";
   import TopBar from "./lib/TopBar.svelte";
   import Grid from "./lib/Grid.svelte";
@@ -21,6 +21,7 @@
 
   let dropping = $state(false);
   let textDialogOpen = $state(false);
+  let textDialogBody = $state("");
 
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   function scheduleRefresh(ms = 400) {
@@ -50,6 +51,51 @@
     await importPaths(Array.isArray(sel) ? sel : [sel]);
   }
 
+  /** `x.com/someone/status/15778…` for messages. */
+  function shortLink(url: string) {
+    const s = url.replace(/^https?:\/\/(www\.)?/, "");
+    return s.length > 42 ? s.slice(0, 41) + "…" : s;
+  }
+
+  function linksQueued(n: number) {
+    toast(n ? `Downloading ${n === 1 ? "the link" : `${n} links`}…` : "Already downloading that link", "info");
+    store.refreshJobs();
+  }
+
+  async function addFromLink() {
+    const text = await prompt("Download from a link", "", {
+      placeholder: "https://x.com/someone/status/…",
+      confirmLabel: "Download",
+      message:
+        "X / Twitter posts, picture and video links, and video sites like TikTok or Reddit. Paste several links to get them all. The meme lands in the folder you're viewing and goes to the vault like any new meme.",
+    });
+    if (!text?.trim()) return;
+    try {
+      linksQueued(await api.importLinks(text, store.folderId));
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
+  /** Ctrl+V: copied files, links, a copied picture, or text for a text meme. */
+  async function pasteImport() {
+    try {
+      const r = await api.pasteImport(store.folderId);
+      if (r.kind === "links") linksQueued(r.count);
+      else if (r.kind === "image") {
+        toast(r.added ? "Pasted picture added" : "That picture is already in your library", r.added ? "success" : "info");
+        await store.refreshAll();
+        store.select(r.id);
+      } else if (r.kind === "text") {
+        textDialogBody = r.text;
+        textDialogOpen = true;
+      } else if (r.kind === "nothing") toast("Nothing to paste: copy a picture, video, file or link first");
+      // "files": the import shows its own progress.
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
   onMount(() => {
     store.refreshAll();
     store.refreshDiscord();
@@ -68,6 +114,19 @@
         }
       }),
       listen("library-changed", () => scheduleRefresh()),
+      listen<{ url: string; ids: number[]; added: number }>("link-imported", (e) => {
+        const { url, ids, added } = e.payload;
+        const text = added
+          ? `${added > 1 ? `${added} memes` : "Meme"} downloaded from ${shortLink(url)}`
+          : `Already in your library: ${shortLink(url)}`;
+        const show = ids.length ? { label: "Show", run: () => (store.viewerId = ids[0]) } : undefined;
+        toast(text, added ? "success" : "info", 4000, show);
+        scheduleRefresh(50);
+      }),
+      listen<{ url: string; error: string }>("link-failed", (e) => {
+        toast(`Couldn't download ${shortLink(e.payload.url)}: ${e.payload.error}`, "error", 9000);
+        store.refreshJobs();
+      }),
       listen<import("./lib/api").SyncStatus>("discord-status", (e) => {
         if (store.discord) store.discord.sync = e.payload;
         if (!e.payload.running) store.refreshDiscord();
@@ -124,6 +183,9 @@
     if (e.key === "/") {
       e.preventDefault();
       document.getElementById("search")?.focus();
+    } else if (ctrl && !e.shiftKey && e.key.toLowerCase() === "v") {
+      e.preventDefault();
+      pasteImport();
     } else if (ctrl && e.key.toLowerCase() === "a") {
       e.preventDefault();
       store.selectAll();
@@ -164,7 +226,14 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="app">
-  <TopBar onImport={pickFiles} onNewText={() => (textDialogOpen = true)} />
+  <TopBar
+    onImport={pickFiles}
+    onNewText={() => {
+      textDialogBody = "";
+      textDialogOpen = true;
+    }}
+    onLink={addFromLink}
+  />
   <div class="body">
     <Sidebar />
     <main>
@@ -199,7 +268,7 @@
   <DiscordPanel />
 {/if}
 {#if textDialogOpen}
-  <TextMemeDialog onClose={() => (textDialogOpen = false)} />
+  <TextMemeDialog initialBody={textDialogBody} onClose={() => (textDialogOpen = false)} />
 {/if}
 {#if store.picker}
   <FolderPicker />

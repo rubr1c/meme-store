@@ -3,7 +3,7 @@
   import { store, prompt, toast } from "./store.svelte";
   import { api, type Sort } from "./api";
 
-  let { onImport, onNewText }: { onImport: (dir: boolean) => void; onNewText: () => void } = $props();
+  let { onImport, onNewText, onLink }: { onImport: (dir: boolean) => void; onNewText: () => void; onLink: () => void } = $props();
 
   let value = $state(store.query);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -121,6 +121,7 @@
     <Icon name="discord" size={14} />{dc.label}
   </button>
   <span class="divider"></span>
+  <button class="ghost" onclick={onLink} title="Download a meme from a link: X / Twitter posts, picture or video links, TikTok, Reddit… (or just press Ctrl+V)"><Icon name="link" size={15} />Link</button>
   <button class="ghost" onclick={onNewText} title="Save a copypasta / text meme"><Icon name="text" size={15} />New text</button>
   <button onclick={() => onImport(true)} title="Import a folder (keeps subfolders)"><Icon name="folder-plus" size={15} />Import folder</button>
   <button class="primary" onclick={() => onImport(false)} title="Import files"><Icon name="upload" size={15} />Import files</button>

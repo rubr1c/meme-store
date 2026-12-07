@@ -1,10 +1,11 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { store, toast } from "./store.svelte";
   import { api } from "./api";
 
-  let { onClose }: { onClose: () => void } = $props();
+  let { onClose, initialBody = "" }: { onClose: () => void; initialBody?: string } = $props();
   let title = $state("");
-  let body = $state("");
+  let body = $state(untrack(() => initialBody));
   let tags = $state("");
   let folder = $state<string>(store.folderId == null ? "" : String(store.folderId));
 

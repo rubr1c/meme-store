@@ -154,7 +154,7 @@
     <div class="empty">
       {#if store.info?.stats.items === 0}
         <div class="big">Your meme vault is empty</div>
-        <p class="muted">Drag files or folders here, or import them. Subfolders become folders in the app.</p>
+        <p class="muted">Drag files or folders here, or import them. Subfolders become folders in the app. Ctrl+V pastes copied files, pictures or links (X, TikTok…).</p>
         <div class="row">
           <button class="primary" onclick={() => onImport(false)}><Icon name="upload" />Import files</button>
           <button onclick={() => onImport(true)}><Icon name="folder-plus" />Import a folder</button>

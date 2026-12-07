@@ -224,6 +224,13 @@ mockIPC(
         return { copied: args.ids.length, uploading: 0, missing: 0 };
       case "copy_files":
         return args.ids.length;
+      case "import_links": {
+        const n = (String(args.text).match(/https?:\/\/\S+|x\.com\/\S+/g) ?? []).length;
+        if (!n) throw "no link found: paste a link like https://x.com/someone/status/123";
+        return n;
+      }
+      case "paste_import":
+        return { kind: "links", count: 1 };
       case "import_status":
         return { running: false, total: 0, done: 0, added: 0, duplicates: 0, skipped: 0, current: "", errors: [] };
       default:

@@ -290,6 +290,7 @@
       <div class="eyebrow">Keys</div>
       <dl class="keys">
         <dt><kbd>Ctrl</kbd><kbd>C</kbd></dt><dd>copy</dd>
+        <dt><kbd>Ctrl</kbd><kbd>V</kbd></dt><dd>paste in a file, picture or link</dd>
         <dt><kbd>L</kbd></dt><dd>copy Discord link</dd>
         <dt><kbd>T</kbd> <kbd>F</kbd></dt><dd>tags · favorite</dd>
         <dt><kbd>M</kbd> <kbd>A</kbd></dt><dd>move · add to folder</dd>

@@ -3,7 +3,7 @@
   import { store } from "./store.svelte";
   import { formatBytes } from "./api";
 
-  const labels: Record<string, string> = { thumb: "thumbnails", ocr: "reading text", download: "downloading", download_big: "downloading big files", refetch: "re-downloading", upload: "uploading" };
+  const labels: Record<string, string> = { thumb: "thumbnails", ocr: "reading text", download: "downloading", download_big: "downloading big files", refetch: "re-downloading", upload: "uploading", fetch: "downloading links" };
 
   let pending = $derived(store.jobStats.filter((s) => s.queued + s.running > 0));
   let failed = $derived(store.jobStats.reduce((n, s) => n + s.failed, 0));

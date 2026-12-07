@@ -23,7 +23,8 @@
     await load();
   }
 
-  const labels: Record<string, string> = { thumb: "Thumbnails", ocr: "Text reading (OCR)", download: "Discord downloads", download_big: "Big Discord downloads (over 25 MB)", refetch: "Re-downloading missing files", upload: "Discord uploads" };
+  const labels: Record<string, string> = { thumb: "Thumbnails", ocr: "Text reading (OCR)", download: "Discord downloads", download_big: "Big Discord downloads (over 25 MB)", refetch: "Re-downloading missing files", upload: "Discord uploads", fetch: "Link downloads" };
+  const linkOf = (f: FailedJob) => (f.kind === "fetch" ? ((f.payload as { url?: string } | null)?.url ?? "") : "");
 </script>
 
 <div class="backdrop" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && (store.showJobs = false)}>
@@ -65,7 +66,9 @@
       <div class="list">
         {#each failed as f (f.id)}
           <div class="fail">
-            <div><b>{labels[f.kind] ?? f.kind}</b>{#if f.item_id} · meme #{f.item_id}{/if} · {f.attempts} tries</div>
+            <div>
+              <b>{labels[f.kind] ?? f.kind}</b>{#if f.item_id} · meme #{f.item_id}{/if}{#if linkOf(f)} · <span class="selectable">{linkOf(f)}</span>{/if} · {f.attempts} tries
+            </div>
             <div class="err selectable">{f.last_error ?? "unknown error"}</div>
           </div>
         {/each}

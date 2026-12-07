@@ -21,6 +21,7 @@ The library lives in `%APPDATA%\com.memestore.desktop\library` (shared by dev an
 ## Using it
 
 - **Import**: drag files or folders onto the window, or use *Import files* / *Import folder*. Subfolders become library folders. `.txt` files become text memes.
+- **Links and paste**: *Link* (top bar) downloads memes from links: X / Twitter posts (every picture and video in the post, or just one with `…/video/2`), direct picture and video links, pages that preview one, and video sites such as TikTok, Instagram or Reddit through [yt-dlp](https://github.com/yt-dlp/yt-dlp) when it is installed. `Ctrl+V` in the app imports whatever you copied: files from Explorer, a link, or a picture; other text opens *New text*. Downloads run in the background, retry when the connection drops, keep the post text in the note (searchable), and upload to the vault like any new meme.
 - **Search**: type words that appear anywhere: in the meme's text, tags, title or filename. Filters:
   `tag:cat` `tag:react*` `folder:gaming` (includes subfolders) `folder:none` `type:image|gif|video|text` `is:fav` `is:untagged` `is:local` `is:synced` `has:ocr`. Put `-` in front of any word or filter to exclude it, and use `"quotes"` for phrases. Save a search as a *smart folder* with the bookmark icon.
 - **Keys**:
@@ -28,6 +29,7 @@ The library lives in `%APPDATA%\com.memestore.desktop\library` (shared by dev an
   | Key | Action |
   | --- | --- |
   | `Ctrl+C` | Copy (paste into Discord to attach it, GIFs and videos included) |
+  | `Ctrl+V` | Paste in: copied files, a link (X post, video, picture) or a copied picture |
   | `L` | Copy Discord link |
   | `T` | Add tags |
   | `F` | Favorite |
@@ -69,6 +71,7 @@ What happens next:
 | `crates/media` | Thumbnails, perceptual hashes, ffmpeg probing and frames |
 | `crates/ocr` | `OcrEngine` trait, Windows OCR engine |
 | `crates/discord` | REST client (rate limits), history import, downloads, uploads, link refresh, backups |
+| `crates/fetch` | Downloads from links: X posts (embed data, then fxtwitter), direct links, page previews, yt-dlp |
 | `src-tauri` | Tauri app: commands, background workers, clipboard, Discord sync loop |
 | `ui` | Svelte UI. `ui/mock/` is a dev-only harness: open `http://localhost:1420/mock/` after `npm run dev` to work on the UI without the backend |
 

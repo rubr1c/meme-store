@@ -50,6 +50,12 @@ export interface LibraryStats {
 export interface LibraryInfo { root: string; stats: LibraryStats; ffmpeg: boolean; ocr: string | null }
 export interface KindStats { kind: string; queued: number; running: number; failed: number }
 export interface FailedJob { id: number; kind: string; item_id: number | null; attempts: number; last_error: string | null; payload: unknown }
+export type PasteResult =
+  | { kind: "files"; count: number }
+  | { kind: "links"; count: number }
+  | { kind: "image"; id: number; added: boolean }
+  | { kind: "text"; text: string }
+  | { kind: "nothing" };
 export interface ImportProgress {
   running: boolean; total: number; done: number; added: number; duplicates: number; skipped: number;
   current: string; errors: string[];
@@ -125,6 +131,11 @@ export const api = {
   importPaths: (paths: string[], folderId: number | null, tags: string[] = []) =>
     invoke<void>("import_paths", { paths, folderId, tags }),
   importStatus: () => invoke<ImportProgress>("import_status"),
+  /** Queue downloads for every link in the text; returns how many were queued. */
+  importLinks: (text: string, folderId: number | null, tags: string[] = []) =>
+    invoke<number>("import_links", { text, folderId, tags }),
+  /** Import whatever is on the clipboard (files, links, a picture) into the folder. */
+  pasteImport: (folderId: number | null) => invoke<PasteResult>("paste_import", { folderId }),
 
   copyFiles: (ids: number[]) => invoke<number>("copy_files", { ids }),
   copyImage: (id: number) => invoke<void>("copy_image", { id }),
