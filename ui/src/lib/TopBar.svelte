@@ -124,7 +124,7 @@
   </button>
   <span class="divider"></span>
   <button class="ghost" onclick={() => api.pickerShow()} title="Quick picker: search and paste a meme from any app. Press {pickerKey} anywhere (change it in the picker)"><Icon name="search" size={15} />Picker</button>
-  <button class="ghost" onclick={onLink} title="Download a meme from a link: X / Twitter posts, picture or video links, TikTok, Reddit… (or just press Ctrl+V)"><Icon name="link" size={15} />Link</button>
+  <button class="ghost" onclick={onLink} title="Download a meme from a link: X / Twitter, YouTube, Instagram, TikTok, Reddit, picture or video links… (or just press Ctrl+V)"><Icon name="link" size={15} />Link</button>
   <button class="ghost" onclick={onNewText} title="Save a copypasta / text meme"><Icon name="text" size={15} />New text</button>
   <button onclick={() => onImport(true)} title="Import a folder (keeps subfolders)"><Icon name="folder-plus" size={15} />Import folder</button>
   <button class="primary" onclick={() => onImport(false)} title="Import files"><Icon name="upload" size={15} />Import files</button>

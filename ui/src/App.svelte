@@ -68,7 +68,7 @@
       placeholder: "https://x.com/someone/status/…",
       confirmLabel: "Download",
       message:
-        "X / Twitter posts, picture and video links, and video sites like TikTok or Reddit. Paste several links to get them all. The meme lands in the folder you're viewing and goes to the vault like any new meme.",
+        "X / Twitter, YouTube (videos and Shorts), Instagram, TikTok, Reddit and most other video sites, plus direct picture and video links. Paste several links to get them all. The meme lands in the folder you're viewing and goes to the vault like any new meme.",
     });
     if (!text?.trim()) return;
     try {

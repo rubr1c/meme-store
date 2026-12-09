@@ -51,7 +51,21 @@ pub fn run() {
 
             let ytdlp = meme_fetch::locate_ytdlp();
             tracing::info!(ytdlp = ?ytdlp, "link downloads");
-            let fetcher = Arc::new(meme_fetch::Fetcher::new(ytdlp, ffmpeg.as_ref().map(|f| f.ffmpeg.clone())));
+            let fetcher = Arc::new(meme_fetch::Fetcher::new(ytdlp.clone(), ffmpeg.as_ref().map(|f| f.ffmpeg.clone())));
+            // Video sites change all the time: keep the app's own yt-dlp current (checked
+            // every few hours, updated at most daily), so YouTube, Instagram, TikTok… keep working.
+            let tools = app.path().app_data_dir()?.join("tools");
+            let f = fetcher.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                loop {
+                    match meme_fetch::keep_ytdlp_current(&tools, ytdlp.as_deref()).await {
+                        Ok(exe) => f.set_ytdlp(Some(exe)),
+                        Err(e) => tracing::warn!("yt-dlp: {e}"),
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(4 * 60 * 60)).await;
+                }
+            });
 
             let state = AppState {
                 lib,

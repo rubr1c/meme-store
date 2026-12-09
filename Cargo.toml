@@ -4,7 +4,7 @@ members = ["crates/core", "crates/media", "crates/ocr", "crates/discord", "crate
 
 [workspace.package]
 edition = "2021"
-version = "0.1.10"
+version = "0.1.11"
 
 [workspace.dependencies]
 meme-core = { path = "crates/core" }

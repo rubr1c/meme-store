@@ -54,7 +54,8 @@ pub struct Fetcher {
     http: reqwest::Client,
     pub syndication_base: String,
     pub fxtwitter_base: String,
-    pub ytdlp: Option<PathBuf>,
+    /// Swapped for the app's own, kept-current copy once it is ready (see [`keep_ytdlp_current`]).
+    ytdlp: std::sync::RwLock<Option<PathBuf>>,
     pub ffmpeg: Option<PathBuf>,
     pub max_bytes: u64,
 }
@@ -70,10 +71,19 @@ impl Fetcher {
             http,
             syndication_base: "https://cdn.syndication.twimg.com".into(),
             fxtwitter_base: "https://api.fxtwitter.com".into(),
-            ytdlp,
+            ytdlp: std::sync::RwLock::new(ytdlp),
             ffmpeg,
             max_bytes: DEFAULT_MAX_BYTES,
         }
+    }
+
+    /// The yt-dlp used for video sites.
+    pub fn ytdlp_path(&self) -> Option<PathBuf> {
+        self.ytdlp.read().unwrap().clone()
+    }
+
+    pub fn set_ytdlp(&self, path: Option<PathBuf>) {
+        *self.ytdlp.write().unwrap() = path;
     }
 
     /// Download whatever the link points at into `dir`. Temp files are named `<tag>-…`.
@@ -113,8 +123,8 @@ impl Fetcher {
             }
         }
         let Some(p) = found else {
-            if let Some(exe) = &self.ytdlp {
-                return self.ytdlp(exe, url.as_str(), dir, tag).await;
+            if let Some(exe) = self.ytdlp_path() {
+                return self.ytdlp(&exe, url.as_str(), dir, tag).await;
             }
             return Err(if temporary.len() == sources.len() {
                 Retry(format!("couldn't reach X: {}", temporary.join("; ")))
@@ -178,8 +188,8 @@ impl Fetcher {
 
         // Video sites (TikTok, Instagram, Reddit, YouTube…): yt-dlp knows them.
         let mut ytdlp_error = None;
-        if let Some(exe) = &self.ytdlp {
-            match self.ytdlp(exe, url.as_str(), dir, tag).await {
+        if let Some(exe) = self.ytdlp_path() {
+            match self.ytdlp(&exe, url.as_str(), dir, tag).await {
                 Ok(f) => return Ok(f),
                 Err(Retry(e)) => return Err(Retry(e)),
                 // A site yt-dlp doesn't know: maybe the page itself previews a picture.
@@ -203,7 +213,7 @@ impl Fetcher {
             (Some(Retry(e)), _) => Retry(e),
             (_, Some(e)) => e,
             (Some(e), None) => e,
-            (None, None) if self.ytdlp.is_none() => {
+            (None, None) if self.ytdlp_path().is_none() => {
                 Failed("no picture or video found on that page (install yt-dlp to download from video sites)".into())
             }
             (None, None) => Failed("no picture or video found on that page".into()),
@@ -357,7 +367,13 @@ fn classify_ytdlp(msg: &str) -> FetchError {
     // "…; please report this issue on https://github.com/… Confirm you are on the latest version"
     let msg = msg.split("; please report").next().unwrap_or(msg).trim();
     if m.contains("latest version") || m.contains("no video formats") || m.contains("please report this issue") {
-        return Failed(format!("yt-dlp: {msg}. An old yt-dlp is the usual cause: update it with `yt-dlp -U`"));
+        return Failed(format!("yt-dlp: {msg}. The site may have changed: Meme Store updates yt-dlp daily, try again tomorrow"));
+    }
+    if m.contains("ip address is blocked") || m.contains("not available in your country") || m.contains("geo restrict") {
+        return Failed(format!("the site won't show this video to your connection or country (yt-dlp: {msg})"));
+    }
+    if m.contains("login required") || m.contains("log in") || m.contains("sign in to confirm") || m.contains("--cookies") || m.contains("private") {
+        return Failed(format!("this post needs a login: it's private, or the site hides it from logged-out visitors (yt-dlp: {msg})"));
     }
     let temporary = [
         "timed out",
@@ -714,6 +730,127 @@ fn decode_entities(s: &str) -> String {
 
 // ------------------------------------------------------------------ yt-dlp
 
+/// Where the official Windows build of yt-dlp is published.
+pub const YTDLP_RELEASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+/// Video sites change often and yt-dlp follows within days, so it is updated this often.
+pub const YTDLP_UPDATE_EVERY: Duration = Duration::from_secs(20 * 60 * 60);
+
+/// Keep the app's own yt-dlp in `dir` and up to date: on first use copy the one already
+/// installed (`installed`), or download the official build; then let it update itself at most
+/// once every [`YTDLP_UPDATE_EVERY`]. Returns the copy to use. An update that fails (no
+/// connection) keeps the current copy.
+pub async fn keep_ytdlp_current(dir: &Path, installed: Option<&Path>) -> Result<PathBuf, String> {
+    let exe = ensure_ytdlp_copy(dir, installed).await?;
+    if !ytdlp_update_due(dir).await {
+        return Ok(exe);
+    }
+    match update_ytdlp(&exe).await {
+        Ok(Some(v)) => tracing::info!("yt-dlp updated to {v}"),
+        Ok(None) => tracing::info!("yt-dlp is up to date"),
+        Err(e) => {
+            tracing::warn!("yt-dlp update: {e}");
+            return Ok(exe);
+        }
+    }
+    let _ = tokio::fs::write(dir.join("updated-at"), unix_now().to_string()).await;
+    Ok(exe)
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// The app's copy of yt-dlp in `dir`, made on first use from the installed one or downloaded.
+async fn ensure_ytdlp_copy(dir: &Path, installed: Option<&Path>) -> Result<PathBuf, String> {
+    let exe = dir.join(format!("yt-dlp{}", std::env::consts::EXE_SUFFIX));
+    tokio::fs::create_dir_all(dir).await.map_err(|e| format!("tools folder: {e}"))?;
+    if !exe.is_file() {
+        match installed {
+            Some(src) => {
+                tokio::fs::copy(src, &exe).await.map_err(|e| format!("copying yt-dlp: {e}"))?;
+            }
+            None if cfg!(windows) => download_ytdlp(&exe).await?,
+            None => return Err("yt-dlp isn't installed".into()),
+        }
+        // A copied one may be old: check for an update right away.
+        let _ = tokio::fs::remove_file(dir.join("updated-at")).await;
+    }
+    Ok(exe)
+}
+
+async fn ytdlp_update_due(dir: &Path) -> bool {
+    let last = tokio::fs::read_to_string(dir.join("updated-at")).await.ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+    unix_now().saturating_sub(last) >= YTDLP_UPDATE_EVERY.as_secs()
+}
+
+/// The newest yt-dlp release, e.g. "2026.11.30", read from where GitHub's "latest" page points.
+async fn latest_ytdlp_version() -> Result<String, String> {
+    let http = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .connect_timeout(Duration::from_secs(30))
+        // Slow lines can take minutes even for this tiny request.
+        .timeout(Duration::from_secs(5 * 60))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = http.head("https://github.com/yt-dlp/yt-dlp/releases/latest").send().await.map_err(|e| format!("checking for updates: {}", without_url(e)))?;
+    let to = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).unwrap_or("");
+    to.rsplit_once("/tag/").map(|(_, v)| v.trim().to_string()).filter(|v| !v.is_empty()).ok_or_else(|| format!("checking for updates: no release found ({})", resp.status()))
+}
+
+async fn ytdlp_version(exe: &Path) -> Option<String> {
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.args(["--ignore-config", "--version"]).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let out = tokio::time::timeout(Duration::from_secs(60), cmd.output()).await.ok()?.ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Replace `exe` with the newest official build if it is older. Returns the new version.
+async fn update_ytdlp(exe: &Path) -> Result<Option<String>, String> {
+    let latest = latest_ytdlp_version().await?;
+    if ytdlp_version(exe).await.as_deref() == Some(latest.as_str()) {
+        return Ok(None);
+    }
+    if !cfg!(windows) {
+        return Err(format!("yt-dlp {latest} is out: update it with `yt-dlp -U`"));
+    }
+    let new = exe.with_extension("new");
+    download_ytdlp(&new).await?;
+    if ytdlp_version(&new).await.is_none() {
+        let _ = tokio::fs::remove_file(&new).await;
+        return Err("the downloaded yt-dlp doesn't run".into());
+    }
+    // A running program can be renamed but not overwritten on Windows.
+    let old = exe.with_extension("old");
+    let _ = tokio::fs::remove_file(&old).await;
+    let _ = tokio::fs::rename(exe, &old).await;
+    tokio::fs::rename(&new, exe).await.map_err(|e| format!("replacing yt-dlp: {e}"))?;
+    let _ = tokio::fs::remove_file(&old).await;
+    Ok(Some(latest))
+}
+
+async fn download_ytdlp(exe: &Path) -> Result<(), String> {
+    let http = reqwest::Client::builder().user_agent(USER_AGENT).connect_timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+    let resp = http.get(YTDLP_RELEASE).send().await.map_err(|e| format!("downloading yt-dlp: {}", without_url(e)))?;
+    if !resp.status().is_success() {
+        return Err(format!("downloading yt-dlp: HTTP {}", resp.status()));
+    }
+    let part = exe.with_extension("part");
+    let mut file = tokio::fs::File::create(&part).await.map_err(|e| e.to_string())?;
+    let mut stream = resp.bytes_stream();
+    loop {
+        let next = tokio::time::timeout(STALL, stream.next()).await.map_err(|_| "downloading yt-dlp stalled".to_string())?;
+        let Some(chunk) = next else { break };
+        let chunk = chunk.map_err(|e| format!("downloading yt-dlp: {}", without_url(e)))?;
+        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+    }
+    file.flush().await.map_err(|e| e.to_string())?;
+    drop(file);
+    tokio::fs::rename(&part, exe).await.map_err(|e| e.to_string())
+}
+
 /// Find yt-dlp on PATH or in the usual install folders.
 pub fn locate_ytdlp() -> Option<PathBuf> {
     let exe = format!("yt-dlp{}", std::env::consts::EXE_SUFFIX);
@@ -787,10 +924,14 @@ mod tests {
     #[test]
     fn explains_ytdlp_errors() {
         let e = classify_ytdlp("[youtube] abc: No video formats found!; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U");
-        assert!(matches!(&e, Failed(m) if m.contains("No video formats found!") && m.contains("yt-dlp -U") && !m.contains("github")), "{e:?}");
+        assert!(matches!(&e, Failed(m) if m.contains("No video formats found!") && m.contains("updates yt-dlp daily") && !m.contains("github")), "{e:?}");
         assert!(matches!(classify_ytdlp("Unable to download webpage: <urlopen error timed out>"), Retry(_)));
         assert!(matches!(classify_ytdlp("Unable to download webpage: HTTP Error 404: Not Found"), Failed(_)));
         assert!(matches!(classify_ytdlp("Unsupported URL: https://example.com/"), Failed(_)));
+        let e = classify_ytdlp("[Instagram] DM8xyz: Requested content is not available, rate-limit reached or login required. Use --cookies");
+        assert!(matches!(&e, Failed(m) if m.starts_with("this post needs a login")), "{e:?}");
+        let e = classify_ytdlp("[TikTok] 6748451240264420610: Your IP address is blocked from accessing this post");
+        assert!(matches!(&e, Failed(m) if m.contains("your connection or country")), "{e:?}");
     }
 
     #[test]
@@ -799,5 +940,26 @@ mod tests {
         assert_eq!(file_name_from_url(&url("https://example.com/")), "example_com_link");
         assert_eq!(ext_from_url("https://pbs.twimg.com/media/F.jpg?name=orig"), Some("jpg"));
         assert_eq!(ext_from_url("https://video.twimg.com/a/vid/720x900/D.mp4?tag=12"), Some("mp4"));
+    }
+
+    #[tokio::test]
+    async fn keeps_its_own_ytdlp_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let installed = d.path().join("installed-yt-dlp.exe");
+        std::fs::write(&installed, b"not really yt-dlp").unwrap();
+        let tools = d.path().join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::write(tools.join("updated-at"), unix_now().to_string()).unwrap();
+        // First use: the installed one is copied, and a copy is checked for updates soon.
+        let exe = ensure_ytdlp_copy(&tools, Some(&installed)).await.unwrap();
+        assert!(exe.starts_with(&tools));
+        assert_eq!(std::fs::read(&exe).unwrap(), b"not really yt-dlp");
+        assert!(ytdlp_update_due(&tools).await);
+        // Checked lately: not due, and the copy is kept as it is.
+        std::fs::write(tools.join("updated-at"), unix_now().to_string()).unwrap();
+        assert!(!ytdlp_update_due(&tools).await);
+        std::fs::write(&installed, b"other").unwrap();
+        assert_eq!(ensure_ytdlp_copy(&tools, Some(&installed)).await.unwrap(), exe);
+        assert_eq!(std::fs::read(&exe).unwrap(), b"not really yt-dlp");
     }
 }
