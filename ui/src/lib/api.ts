@@ -159,6 +159,11 @@ export const api = {
   copyDiscordLinks: (ids: number[]) =>
     invoke<{ copied: number; uploading: number; missing: number }>("copy_discord_links", { ids }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
+  markUsed: (ids: number[]) => invoke<void>("mark_used", { ids }),
+  duplicateGroups: () => invoke<number[][]>("duplicate_groups"),
+  markNotDuplicates: (ids: number[]) => invoke<void>("mark_not_duplicates", { ids }),
+  /** Keep one meme; the others give it their folders, tags and Discord copy, then are deleted. */
+  mergeDuplicates: (keep: number, others: number[]) => invoke<void>("merge_duplicates", { keep, others }),
   pickerShow: () => invoke<void>("picker_show"),
   pickerHide: () => invoke<void>("picker_hide"),
   pickerSettings: () => invoke<{ hotkey: string; autopaste: boolean }>("picker_settings"),

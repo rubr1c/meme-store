@@ -11,17 +11,19 @@ import {
   type TagCount,
 } from "./api";
 
-export type View = "all" | "fav" | "untagged" | "unfiled" | "text" | "video" | "gif" | "image" | "local";
+export type View = "all" | "recent" | "fav" | "untagged" | "unfiled" | "text" | "video" | "gif" | "image" | "local";
 
-export const VIEWS: { id: View; label: string; filter: string }[] = [
-  { id: "all", label: "All memes", filter: "" },
-  { id: "fav", label: "Favorites", filter: "is:fav" },
-  { id: "image", label: "Images", filter: "type:image" },
-  { id: "gif", label: "GIFs", filter: "type:gif" },
-  { id: "video", label: "Videos", filter: "type:video" },
-  { id: "text", label: "Text", filter: "type:text" },
-  { id: "untagged", label: "Untagged", filter: "is:untagged" },
-  { id: "unfiled", label: "Unfiled", filter: "folder:none" },
+/** Sidebar views. "tidy" ones sit under "Tidy up", next to Duplicates. */
+export const VIEWS: { id: View; label: string; filter: string; group: "main" | "tidy" }[] = [
+  { id: "all", label: "All memes", filter: "", group: "main" },
+  { id: "recent", label: "Recently used", filter: "is:recent", group: "main" },
+  { id: "fav", label: "Favorites", filter: "is:fav", group: "main" },
+  { id: "image", label: "Images", filter: "type:image", group: "main" },
+  { id: "gif", label: "GIFs", filter: "type:gif", group: "main" },
+  { id: "video", label: "Videos", filter: "type:video", group: "main" },
+  { id: "text", label: "Text", filter: "type:text", group: "main" },
+  { id: "untagged", label: "No tags", filter: "is:untagged", group: "tidy" },
+  { id: "unfiled", label: "No folder", filter: "folder:none", group: "tidy" },
 ];
 
 const PAGE = 400;
@@ -55,6 +57,9 @@ class AppStore {
   upload = $state<{ id: number; name: string; sent: number; total: number; rate: number; at: number } | null>(null);
 
   discord = $state<import("./api").DiscordStatus | null>(null);
+  /** Groups of memes that look like the same meme (see Tidy up › Duplicates). */
+  duplicates = $state<number[][]>([]);
+  duplicatesOpen = $state(false);
   showDiscord = $state(false);
 
   tileSize = $state(Number(localStorage.getItem("tileSize") ?? 180));
@@ -183,6 +188,15 @@ class AppStore {
     this.saved = saved;
     this.info = info;
     this.jobStats = jobStats;
+    this.refreshDuplicates();
+  }
+
+  async refreshDuplicates() {
+    try {
+      this.duplicates = await api.duplicateGroups();
+    } catch {
+      this.duplicates = [];
+    }
   }
 
   async refreshDiscord() {
@@ -295,6 +309,10 @@ export interface Toast {
 }
 
 export const toasts = $state<Toast[]>([]);
+/** After a copy: the "Recently used" view, if open, shows it at the top. */
+function usedSomething() {
+  if (store.view === "recent") store.search(true);
+}
 let copyingLinks = false;
 let toastSeq = 0;
 const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
@@ -372,6 +390,7 @@ export const actions = {
     try {
       const n = await api.copyFiles(ids);
       toast(n === 1 ? "File copied — paste it in Discord" : `${n} files copied`, "success");
+      usedSomething();
     } catch (e) {
       toast(String(e), "error");
     }
@@ -389,6 +408,7 @@ export const actions = {
       if (r.uploading) parts.push(`${r.uploading} not on Discord yet, uploading in the background (try again in a bit)`);
       if (r.missing) parts.push(`${r.missing} not on Discord (pick a vault channel in Discord settings to upload)`);
       toast(parts.join(" · "), r.copied ? "success" : "info", 4000);
+      if (r.copied) usedSomething();
       if (r.uploading) store.refreshJobs();
     } catch (e) {
       toast(String(e), "error");
@@ -401,6 +421,7 @@ export const actions = {
     try {
       await api.copyImage(id);
       toast("Image copied", "success");
+      usedSomething();
     } catch (e) {
       toast(String(e), "error");
     }
@@ -411,6 +432,8 @@ export const actions = {
     if (!text) return toast("No text to copy", "error");
     await api.copyText(text);
     toast("Text copied", "success");
+    await api.markUsed([id]);
+    usedSomething();
   },
   async toggleFavorite(ids: number[]) {
     if (!ids.length) return;

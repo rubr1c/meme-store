@@ -3,6 +3,7 @@ mod commands;
 mod discord;
 mod import;
 mod picker;
+mod tray;
 mod state;
 mod workers;
 
@@ -20,15 +21,32 @@ pub fn run() {
         .init();
 
     tauri::Builder::default()
+        // One Meme Store at a time: starting it again (e.g. from the pinned taskbar icon while it
+        // sits in the tray) shows the running one. `--quit` asks the running one to exit (used
+        // by the updater).
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if args.iter().any(|a| a == "--quit") {
+                app.exit(0);
+            } else {
+                tray::show_main(app);
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        // The hidden picker window would keep the app running: closing the main window quits.
+        // Closing the main window hides it to the tray; Quit is in the tray menu.
         .on_window_event(|w, e| {
-            if w.label() == "main" && matches!(e, tauri::WindowEvent::Destroyed) {
-                w.app_handle().exit(0);
+            if w.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                    api.prevent_close();
+                    let _ = w.hide();
+                }
             }
         })
         .setup(|app| {
+            // `--quit` with no Meme Store running: nothing to do.
+            if std::env::args().any(|a| a == "--quit") {
+                std::process::exit(0);
+            }
             let root = app.path().app_data_dir()?.join("library");
             let lib = Arc::new(Library::open(&root)?);
             app.asset_protocol_scope().allow_directory(&root, true)?;
@@ -79,6 +97,9 @@ pub fn run() {
             workers::spawn_all(app.handle().clone(), &state);
             discord::start(app.handle().clone(), &state);
             picker::setup(app.handle(), &state.lib);
+            if let Err(e) = tray::setup(app.handle()) {
+                tracing::error!("tray icon: {e:#}");
+            }
             app.manage(state);
             Ok(())
         })
@@ -148,6 +169,10 @@ pub fn run() {
             picker::picker_set_autopaste,
             picker::picker_recent,
             picker::picker_pick,
+            commands::mark_used,
+            commands::duplicate_groups,
+            commands::mark_not_duplicates,
+            commands::merge_duplicates,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Meme Store");

@@ -15,6 +15,7 @@
   import Toasts from "./lib/Toasts.svelte";
   import JobsPanel from "./lib/JobsPanel.svelte";
   import TextMemeDialog from "./lib/TextMemeDialog.svelte";
+  import DuplicatesDialog from "./lib/DuplicatesDialog.svelte";
   import DiscordPanel from "./lib/DiscordPanel.svelte";
   import FolderPicker from "./lib/FolderPicker.svelte";
   import LocationBar from "./lib/LocationBar.svelte";
@@ -190,7 +191,7 @@
       if (e.key === "Escape") (e.target as HTMLElement).blur();
       return;
     }
-    if (store.viewerId != null || store.picker) return; // they handle their own keys
+    if (store.viewerId != null || store.picker || store.duplicatesOpen) return; // they handle their own keys
 
     const ids = store.targetIds();
     const first = ids[0];
@@ -280,6 +281,9 @@
 {/if}
 {#if store.showDiscord}
   <DiscordPanel />
+{/if}
+{#if store.duplicatesOpen}
+  <DuplicatesDialog onClose={() => (store.duplicatesOpen = false)} />
 {/if}
 {#if textDialogOpen}
   <TextMemeDialog initialBody={textDialogBody} onClose={() => (textDialogOpen = false)} />

@@ -14,7 +14,23 @@ const MIGRATIONS: &[Migration] = &[
     Migration { sql: include_str!("../migrations/001_init.sql"), after: None },
     Migration { sql: include_str!("../migrations/002_manual_tags_backup.sql"), after: Some(reindex_all) },
     Migration { sql: include_str!("../migrations/003_multi_folder.sql"), after: None },
+    Migration { sql: include_str!("../migrations/004_recent_and_duplicates.sql"), after: Some(recent_from_picker) },
 ];
+
+/// The quick picker (0.1.10) kept its recent picks in a setting: move them into
+/// `items.last_used_at`, newest first.
+fn recent_from_picker(conn: &Connection) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    let saved: Option<String> =
+        conn.query_row("SELECT value FROM settings WHERE key = 'picker_recent'", [], |r| r.get(0)).optional()?;
+    let ids: Vec<i64> = saved.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let now = crate::now_ms();
+    for (i, id) in ids.iter().enumerate() {
+        conn.execute("UPDATE items SET last_used_at = ?2 WHERE id = ?1", rusqlite::params![id, now - i as i64 * 1000])?;
+    }
+    conn.execute("DELETE FROM settings WHERE key = 'picker_recent'", [])?;
+    Ok(())
+}
 
 /// Schema version of a fully migrated library.
 pub const SCHEMA_VERSION: usize = MIGRATIONS.len();
@@ -157,5 +173,42 @@ mod tests {
 
         // Running again is a no-op.
         migrate(&mut conn).unwrap();
+    }
+
+    /// 004: the picker's recent picks become `last_used_at`, newest first.
+    #[test]
+    fn migrates_picker_recent_into_items() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        for m in &MIGRATIONS[..3] {
+            conn.execute_batch(m.sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 3).unwrap();
+        conn.execute_batch(
+            "INSERT INTO items(id, kind, hash, ext, size, created_at, added_at) VALUES
+               (1, 'image', 'h1', 'png', 10, 0, 5), (2, 'gif', 'h2', 'gif', 10, 0, 6), (3, 'video', 'h3', 'mp4', 10, 0, 7);
+             INSERT INTO settings(key, value) VALUES ('picker_recent', '[3,1,99]'), ('picker_hotkey', 'Ctrl+Shift+Space');",
+        )
+        .unwrap();
+
+        migrate(&mut conn).unwrap();
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v as usize, SCHEMA_VERSION);
+        let order: Vec<i64> = conn
+            .prepare("SELECT id FROM items WHERE last_used_at IS NOT NULL ORDER BY last_used_at DESC")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(order, vec![3, 1]);
+        let left: i64 = conn.query_row("SELECT COUNT(*) FROM settings WHERE key = 'picker_recent'", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+        let hotkey: String = conn.query_row("SELECT value FROM settings WHERE key = 'picker_hotkey'", [], |r| r.get(0)).unwrap();
+        assert_eq!(hotkey, "Ctrl+Shift+Space", "other settings stay");
+        conn.execute("INSERT INTO not_duplicates(a, b) VALUES (1, 2)", []).unwrap();
+        conn.execute("DELETE FROM items WHERE id = 2", []).unwrap();
+        let pairs: i64 = conn.query_row("SELECT COUNT(*) FROM not_duplicates", [], |r| r.get(0)).unwrap();
+        assert_eq!(pairs, 0, "pairs go with their memes");
     }
 }

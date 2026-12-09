@@ -449,9 +449,13 @@ pub async fn copy_discord_links(state: State<'_, AppState>, ids: Vec<i64>) -> Cm
     let client = state.discord.client();
     let mut urls = Vec::new();
     let (mut uploading, mut missing) = (0, 0);
-    for link in sync::fresh_links(&state.lib, client.as_ref(), &ids).await? {
+    let mut used = Vec::new();
+    for (id, link) in ids.iter().zip(sync::fresh_links(&state.lib, client.as_ref(), &ids).await?) {
         match link {
-            LinkResult::Ready { url } => urls.push(url),
+            LinkResult::Ready { url } => {
+                urls.push(url);
+                used.push(*id);
+            }
             LinkResult::Uploading => uploading += 1,
             LinkResult::NotOnDiscord => missing += 1,
         }
@@ -461,6 +465,7 @@ pub async fn copy_discord_links(state: State<'_, AppState>, ids: Vec<i64>) -> Cm
     }
     if !urls.is_empty() {
         crate::clipboard::set_text(&urls.join("\n"))?;
+        let _ = state.lib.mark_used(&used);
     }
     Ok(CopyLinksResult { copied: urls.len(), uploading, missing })
 }

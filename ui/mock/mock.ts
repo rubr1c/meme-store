@@ -21,7 +21,8 @@ let folders: { id: number; parent_id: number | null; name: string; count: number
 let folderSeq = 10;
 let pickerHotkey = "Ctrl+Shift+Space";
 let pickerAutopaste = true;
-let pickerRecent: number[] = [4];
+const usedAt = new Map<number, number>([[4, 2], [2, 1]]);
+let notDuplicates: string[] = [];
 let items: Item[] = [
   mk(1, "image", "code-compiles.png", 1, ["programming"], "WHEN THE CODE\nCOMPILES FIRST TRY", ["code", "compiles", "first", "try"]),
   mk(2, "image", "monday.png", 1, [], "ME ON MONDAY\nMORNING", ["monday", "morning"]),
@@ -57,6 +58,7 @@ function matches(it: Item, q: string): boolean {
     if (t.startsWith("tag:")) return it.tags.some((x) => x.name === t.slice(4));
     if (t.startsWith("type:")) return it.kind === t.slice(5);
     if (t === "is:fav") return it.favorite;
+    if (t === "is:recent") return usedAt.has(it.id);
     if (t === "is:untagged") return it.tags.length === 0;
     if (t === "folder:none") return it.folders.length === 0;
     const hay = [it.title, it.source_name, it.text_body, it.ocr_text ?? "", ...it.tags.map((x) => x.name)].join(" ").toLowerCase();
@@ -100,6 +102,7 @@ mockIPC(
       case "search": {
         const r = args.req;
         let list = items.filter((i) => matches(i, r.query));
+        if (/is:recent/.test(r.query)) list.sort((a, b) => (usedAt.get(b.id) ?? 0) - (usedAt.get(a.id) ?? 0));
         if (r.folder_id != null) {
           const ok = descendants(r.folder_id);
           list = list.filter((i) => i.folders.some((f) => ok.includes(f)));
@@ -232,9 +235,23 @@ mockIPC(
         pickerAutopaste = args.on;
         return null;
       case "picker_recent":
-        return pickerRecent.map((id) => items.find((i) => i.id === id)).filter(Boolean);
+        return [...usedAt.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => items.find((i) => i.id === id)).filter(Boolean);
+      case "mark_used":
+        for (const id of args.ids) usedAt.set(id, Date.now());
+        return null;
+      case "duplicate_groups": {
+        // The two "monday"-style pictures pretend to be the same meme.
+        const g = [1, 2].filter((id) => items.some((i) => i.id === id));
+        return g.length === 2 && !notDuplicates.includes(g.join()) ? [g] : [];
+      }
+      case "mark_not_duplicates":
+        notDuplicates.push([...args.ids].sort().join());
+        return null;
+      case "merge_duplicates":
+        items = items.filter((i) => !args.others.includes(i.id));
+        return null;
       case "picker_pick":
-        pickerRecent = [args.id, ...pickerRecent.filter((i) => i !== args.id)];
+        usedAt.set(args.id, Date.now());
         console.info("mock: picked", args.id, args.mode);
         return args.mode;
       case "picker_show":

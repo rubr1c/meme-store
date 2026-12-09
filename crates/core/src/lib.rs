@@ -2,6 +2,7 @@
 //! search, and the persistent job queue that drives every background task.
 
 pub mod db;
+pub mod duplicates;
 pub mod fts;
 pub mod jobs;
 pub mod library;

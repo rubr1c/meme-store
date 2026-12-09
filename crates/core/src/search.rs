@@ -1,6 +1,7 @@
 //! Query language: free words/"phrases" are matched against title, filename, note, text,
 //! tags and OCR text. Filters: `tag:x`, `folder:x` (incl. subfolders, `folder:none` = unfiled),
-//! `type:image|gif|video|text`, `is:fav|untagged|local|synced`, `has:ocr|text`.
+//! `type:image|gif|video|text`, `is:fav|untagged|local|synced|recent`, `has:ocr|text`.
+//! `is:recent` lists memes copied lately, most recent first.
 //! Prefix any filter or word with `-` to exclude it.
 
 use rusqlite::types::Value;
@@ -116,6 +117,7 @@ pub fn build(req: &SearchRequest) -> Built {
     let mut params: Vec<Value> = Vec::new();
     let mut match_parts: Vec<String> = Vec::new();
     let mut join_fts = false;
+    let mut by_use = false;
 
     if let Some(fid) = req.folder_id {
         wheres.push(format!("EXISTS (SELECT 1 FROM item_folders m WHERE m.item_id = i.id AND m.folder_id IN ({FOLDER_TREE_BY_ID}))"));
@@ -186,7 +188,11 @@ pub fn build(req: &SearchRequest) -> Built {
                         }
                     }
                     "is" | "has" => {
+                        if matches!(v.as_str(), "recent" | "used") && !*negate {
+                            by_use = true;
+                        }
                         let cond = match v.as_str() {
+                            "recent" | "used" => "i.last_used_at IS NOT NULL",
                             "fav" | "favorite" | "favourite" | "starred" => "i.favorite = 1",
                             "untagged" => "NOT EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id = i.id)",
                             "tagged" | "tags" => "EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id = i.id)",
@@ -214,6 +220,7 @@ pub fn build(req: &SearchRequest) -> Built {
     };
 
     let order_sql = match req.sort {
+        Sort::Auto if by_use => "i.last_used_at DESC, i.id DESC".to_string(),
         Sort::Auto if join_fts => "items_fts.rank, i.added_at DESC".to_string(),
         Sort::Auto | Sort::Newest => "i.added_at DESC, i.id DESC".to_string(),
         Sort::Oldest => "i.added_at ASC, i.id ASC".to_string(),

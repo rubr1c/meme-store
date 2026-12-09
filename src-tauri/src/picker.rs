@@ -13,8 +13,7 @@ pub const LABEL: &str = "picker";
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+Space";
 const KEY_HOTKEY: &str = "picker_hotkey";
 const KEY_AUTOPASTE: &str = "picker_autopaste";
-const KEY_RECENT: &str = "picker_recent";
-const RECENT_MAX: usize = 40;
+const RECENT_MAX: i64 = 40;
 /// How long a pick waits for a Discord link before copying the file instead.
 const LINK_WAIT: Duration = Duration::from_secs(3);
 
@@ -139,14 +138,10 @@ pub fn picker_set_autopaste(state: State<'_, AppState>, on: bool) -> CmdResult<(
     Ok(())
 }
 
-fn recent_ids(lib: &meme_core::Library) -> Vec<i64> {
-    lib.get_setting(KEY_RECENT).ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
-}
-
-/// The memes picked lately, newest first.
+/// The memes used lately (picked here or copied in the app), newest first.
 #[tauri::command]
 pub fn picker_recent(state: State<'_, AppState>) -> CmdResult<Vec<meme_core::models::ItemSummary>> {
-    Ok(recent_ids(&state.lib).into_iter().filter_map(|id| state.lib.get_item(id).ok()).map(|i| i.summary).collect())
+    Ok(state.lib.recently_used(RECENT_MAX)?)
 }
 
 /// Copy the meme: its Discord link (`mode` "link"; the file if there's no link yet) or the file
@@ -185,11 +180,7 @@ pub async fn picker_pick(app: AppHandle, state: State<'_, AppState>, id: i64, mo
         }
     };
 
-    let mut recent = recent_ids(&state.lib);
-    recent.retain(|r| *r != id);
-    recent.insert(0, id);
-    recent.truncate(RECENT_MAX);
-    state.lib.set_setting(KEY_RECENT, &serde_json::to_string(&recent).unwrap_or_default())?;
+    state.lib.mark_used(&[id])?;
 
     picker_hide(app);
     if state.lib.get_setting(KEY_AUTOPASTE)?.as_deref() != Some("0") {

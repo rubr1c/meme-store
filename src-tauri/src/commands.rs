@@ -343,6 +343,7 @@ fn file_paths(state: &AppState, ids: &[i64]) -> CmdResult<Vec<std::path::PathBuf
 pub async fn copy_files(state: State<'_, AppState>, ids: Vec<i64>) -> CmdResult<usize> {
     let paths = file_paths(&state, &ids)?;
     clipboard::set_files(&paths)?;
+    let _ = state.lib.mark_used(&ids);
     Ok(paths.len())
 }
 
@@ -359,6 +360,35 @@ pub async fn copy_image(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     tokio::task::spawn_blocking(move || clipboard::set_image(std::path::Path::new(&path)))
         .await
         .map_err(|e| CmdError(e.to_string()))??;
+    let _ = state.lib.mark_used(&[id]);
+    Ok(())
+}
+
+/// Note memes as used (e.g. a text meme copied from the app), for "Recent".
+#[tauri::command]
+pub async fn mark_used(state: State<'_, AppState>, ids: Vec<i64>) -> CmdResult<()> {
+    state.lib.mark_used(&ids)?;
+    Ok(())
+}
+
+/// Groups of memes that look like the same meme, newest first.
+#[tauri::command]
+pub async fn duplicate_groups(state: State<'_, AppState>) -> CmdResult<Vec<Vec<i64>>> {
+    let lib = state.lib.clone();
+    Ok(tokio::task::spawn_blocking(move || lib.duplicate_groups()).await.map_err(|e| CmdError(e.to_string()))??)
+}
+
+#[tauri::command]
+pub async fn mark_not_duplicates(state: State<'_, AppState>, ids: Vec<i64>) -> CmdResult<()> {
+    state.lib.mark_not_duplicates(&ids)?;
+    Ok(())
+}
+
+/// Keep one meme of a duplicate group; the others hand over their folders, tags and Discord
+/// copies, then are deleted.
+#[tauri::command]
+pub async fn merge_duplicates(state: State<'_, AppState>, keep: i64, others: Vec<i64>) -> CmdResult<()> {
+    state.lib.merge_duplicates(keep, &others)?;
     Ok(())
 }
 

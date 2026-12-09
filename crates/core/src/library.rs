@@ -401,6 +401,21 @@ impl Library {
         Ok(())
     }
 
+    /// Note that these memes were just used (copied, pasted from the picker), for "Recent".
+    pub fn mark_used(&self, ids: &[i64]) -> Result<()> {
+        let conn = self.conn();
+        let now = now_ms();
+        for id in ids {
+            conn.execute("UPDATE items SET last_used_at = ?2 WHERE id = ?1", params![id, now])?;
+        }
+        Ok(())
+    }
+
+    /// The memes used most recently, newest first.
+    pub fn recently_used(&self, limit: i64) -> Result<Vec<ItemSummary>> {
+        Ok(self.search(&SearchRequest { query: "is:recent".into(), limit: Some(limit), ..Default::default() })?.items)
+    }
+
     pub fn set_favorite(&self, ids: &[i64], favorite: bool) -> Result<()> {
         let conn = self.conn();
         for id in ids {

@@ -23,12 +23,13 @@ walkdir.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 image.workspace = true
-tauri = { version = "2", features = ["protocol-asset"] }
+tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
 tauri-plugin-dialog = "2"
 arboard = "3"
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5"

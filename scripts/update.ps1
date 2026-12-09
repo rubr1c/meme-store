@@ -33,9 +33,17 @@ try {
   $procs = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in @("Meme Store", "meme-store") }
   if ($procs) {
     Write-Log "closing the running app"
+    $exe = ($procs | Select-Object -First 1).Path
     $procs | ForEach-Object { [void]$_.CloseMainWindow() }
-    $procs | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
+    $procs | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
     $procs = $procs | Where-Object { -not $_.HasExited }
+    if ($procs -and $exe) {
+      # Since 0.1.12 closing the window only hides it to the tray; "--quit" asks it to exit.
+      Write-Log "asking the app in the tray to quit"
+      Start-Process -FilePath $exe -ArgumentList "--quit"
+      $procs | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
+      $procs = $procs | Where-Object { -not $_.HasExited }
+    }
     if ($procs) {
       Write-Log "app didn't close in 15 s, stopping it"
       $procs | Stop-Process -Force
