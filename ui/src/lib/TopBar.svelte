@@ -6,6 +6,8 @@
   let { onImport, onNewText, onLink }: { onImport: (dir: boolean) => void; onNewText: () => void; onLink: () => void } = $props();
 
   let value = $state(store.query);
+  let pickerKey = $state("Ctrl+Shift+Space");
+  api.pickerSettings().then((s) => (pickerKey = s.hotkey.replace(/Super/g, "Win")), () => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   // Keep the box in sync when something else (e.g. clicking a tag) changes the query.
@@ -121,6 +123,7 @@
     <Icon name="discord" size={14} />{dc.label}
   </button>
   <span class="divider"></span>
+  <button class="ghost" onclick={() => api.pickerShow()} title="Quick picker: search and paste a meme from any app. Press {pickerKey} anywhere (change it in the picker)"><Icon name="search" size={15} />Picker</button>
   <button class="ghost" onclick={onLink} title="Download a meme from a link: X / Twitter posts, picture or video links, TikTok, Reddit… (or just press Ctrl+V)"><Icon name="link" size={15} />Link</button>
   <button class="ghost" onclick={onNewText} title="Save a copypasta / text meme"><Icon name="text" size={15} />New text</button>
   <button onclick={() => onImport(true)} title="Import a folder (keeps subfolders)"><Icon name="folder-plus" size={15} />Import folder</button>

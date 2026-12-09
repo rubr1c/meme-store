@@ -19,6 +19,9 @@ let folders: { id: number; parent_id: number | null; name: string; count: number
   { id: 6, parent_id: 4, name: "#cars", count: 0 },
 ];
 let folderSeq = 10;
+let pickerHotkey = "Ctrl+Shift+Space";
+let pickerAutopaste = true;
+let pickerRecent: number[] = [4];
 let items: Item[] = [
   mk(1, "image", "code-compiles.png", 1, ["programming"], "WHEN THE CODE\nCOMPILES FIRST TRY", ["code", "compiles", "first", "try"]),
   mk(2, "image", "monday.png", 1, [], "ME ON MONDAY\nMORNING", ["monday", "morning"]),
@@ -220,6 +223,23 @@ mockIPC(
           { id: "c3", type: 0, name: "general", parent_id: null, position: 2 },
           { id: "c9", type: 0, name: "meme-vault", parent_id: null, position: 3 },
         ];
+      case "picker_settings":
+        return { hotkey: pickerHotkey, autopaste: pickerAutopaste };
+      case "picker_set_hotkey":
+        if (/Space$/.test(args.hotkey) && args.hotkey === "Ctrl+Space") throw "can't use Ctrl+Space: another app may already use it";
+        return (pickerHotkey = args.hotkey);
+      case "picker_set_autopaste":
+        pickerAutopaste = args.on;
+        return null;
+      case "picker_recent":
+        return pickerRecent.map((id) => items.find((i) => i.id === id)).filter(Boolean);
+      case "picker_pick":
+        pickerRecent = [args.id, ...pickerRecent.filter((i) => i !== args.id)];
+        console.info("mock: picked", args.id, args.mode);
+        return args.mode;
+      case "picker_show":
+      case "picker_hide":
+        return null;
       case "copy_discord_links":
         return { copied: args.ids.length, uploading: 0, missing: 0 };
       case "copy_files":

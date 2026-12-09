@@ -28,6 +28,8 @@ tauri-plugin-dialog = "2"
 arboard = "3"
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tauri-plugin-global-shortcut = "2"
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5"
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Foundation"] }

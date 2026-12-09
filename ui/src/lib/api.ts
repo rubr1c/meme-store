@@ -159,6 +159,14 @@ export const api = {
   copyDiscordLinks: (ids: number[]) =>
     invoke<{ copied: number; uploading: number; missing: number }>("copy_discord_links", { ids }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
+  pickerShow: () => invoke<void>("picker_show"),
+  pickerHide: () => invoke<void>("picker_hide"),
+  pickerSettings: () => invoke<{ hotkey: string; autopaste: boolean }>("picker_settings"),
+  pickerSetHotkey: (hotkey: string) => invoke<string>("picker_set_hotkey", { hotkey }),
+  pickerSetAutopaste: (on: boolean) => invoke<void>("picker_set_autopaste", { on }),
+  pickerRecent: () => invoke<ItemSummary[]>("picker_recent"),
+  /** Copy a meme from the picker ("link": its Discord link, or the file if it has none). */
+  pickerPick: (id: number, mode: "link" | "file") => invoke<"link" | "file" | "text">("picker_pick", { id, mode }),
   revealItem: (id: number) => invoke<void>("reveal_item", { id }),
   openItem: (id: number) => invoke<void>("open_item", { id }),
 };

@@ -2,6 +2,7 @@ mod clipboard;
 mod commands;
 mod discord;
 mod import;
+mod picker;
 mod state;
 mod workers;
 
@@ -20,6 +21,13 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        // The hidden picker window would keep the app running: closing the main window quits.
+        .on_window_event(|w, e| {
+            if w.label() == "main" && matches!(e, tauri::WindowEvent::Destroyed) {
+                w.app_handle().exit(0);
+            }
+        })
         .setup(|app| {
             let root = app.path().app_data_dir()?.join("library");
             let lib = Arc::new(Library::open(&root)?);
@@ -56,6 +64,7 @@ pub fn run() {
             };
             workers::spawn_all(app.handle().clone(), &state);
             discord::start(app.handle().clone(), &state);
+            picker::setup(app.handle(), &state.lib);
             app.manage(state);
             Ok(())
         })
@@ -118,6 +127,13 @@ pub fn run() {
             discord::discord_list_backups,
             discord::discord_restore_backup,
             discord::discord_refetch_missing,
+            picker::picker_show,
+            picker::picker_hide,
+            picker::picker_settings,
+            picker::picker_set_hotkey,
+            picker::picker_set_autopaste,
+            picker::picker_recent,
+            picker::picker_pick,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Meme Store");
