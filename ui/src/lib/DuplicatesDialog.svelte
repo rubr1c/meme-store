@@ -117,7 +117,7 @@
         <button onclick={close}>Done</button>
       </div>
     {:else}
-      <p class="lead faint">These look like the same meme. Keep one: the others are deleted, and their folders, tags and Discord link move to it.</p>
+      <p class="lead faint">These look like the same meme. Keep one: the others go to the trash, and their folders, tags and Discord link move to it.</p>
       <div class="cards">
         {#each items as d, i (d.id)}
           <div class="card" class:best={d.id === best}>

@@ -6,6 +6,16 @@
 
   const COLS = 5;
   const LIMIT = 60;
+  const FILTERS = [
+    { q: "", label: "All" },
+    { q: "is:fav", label: "Favorites" },
+    { q: "type:gif", label: "GIFs" },
+    { q: "type:video", label: "Videos" },
+    { q: "type:image", label: "Pictures" },
+    { q: "type:text", label: "Text" },
+  ];
+  /** Tab / Shift+Tab switches; the choice is kept for next time. */
+  let filter = $state(Math.max(0, FILTERS.findIndex((f) => f.q === localStorage.getItem("pickerFilter"))));
 
   let query = $state("");
   let items = $state<ItemSummary[]>([]);
@@ -19,24 +29,26 @@
   let input: HTMLInputElement | undefined = $state();
   let grid: HTMLDivElement | undefined = $state();
   let seq = 0;
+  let current = $derived(items[sel]);
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   async function load() {
     const my = ++seq;
     const q = query.trim();
+    const f = FILTERS[filter].q;
     try {
       if (!q) {
-        // Nothing typed: what you picked lately, then the newest memes.
+        // Nothing typed: the memes you use often and lately, then the newest.
         const [recent, newest] = await Promise.all([
-          api.pickerRecent(),
-          api.search({ query: "", folder_id: null, sort: "newest", offset: 0, limit: LIMIT }),
+          api.search({ query: `is:recent ${f}`, folder_id: null, sort: "frecent", offset: 0, limit: 40 }).then((r) => r.items),
+          api.search({ query: f, folder_id: null, sort: "newest", offset: 0, limit: LIMIT }),
         ]);
         if (my !== seq) return;
         const seen = new Set(recent.map((i) => i.id));
         items = [...recent, ...newest.items.filter((i) => !seen.has(i.id))].slice(0, LIMIT);
         recentCount = recent.length;
       } else {
-        const r = await api.search({ query: q, folder_id: null, sort: "auto", offset: 0, limit: LIMIT });
+        const r = await api.search({ query: `${q} ${f}`, folder_id: null, sort: "auto", offset: 0, limit: LIMIT });
         if (my !== seq) return;
         items = r.items;
         recentCount = 0;
@@ -69,13 +81,20 @@
     grid?.scrollTo({ top: 0 });
   }
 
-  async function pick(i: number, asFile: boolean) {
+  function setFilter(i: number) {
+    filter = (i + FILTERS.length) % FILTERS.length;
+    localStorage.setItem("pickerFilter", FILTERS[filter].q);
+    load();
+    input?.focus();
+  }
+
+  async function pick(i: number, mode: "link" | "file" | "picture") {
     const it = items[i];
     if (!it || busy) return;
     busy = true;
     sel = i;
     try {
-      await api.pickerPick(it.id, asFile ? "file" : "link");
+      await api.pickerPick(it.id, mode);
     } catch (e) {
       error = String(e);
     } finally {
@@ -97,9 +116,12 @@
         query = "";
         load();
       } else api.pickerHide();
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      setFilter(filter + (e.shiftKey ? -1 : 1));
     } else if (e.key === "Enter") {
       e.preventDefault();
-      pick(sel, e.shiftKey);
+      pick(sel, e.altKey ? "picture" : e.shiftKey ? "file" : "link");
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
       move(COLS);
@@ -183,6 +205,14 @@
     {#if busy}<span class="spin"></span>{/if}
   </div>
 
+  <div class="filters">
+    {#each FILTERS as f, i (f.label)}
+      <button class:on={i === filter} onclick={() => setFilter(i)}>{f.label}</button>
+    {/each}
+    <span class="tabhint"><kbd>Tab</kbd> switches</span>
+  </div>
+
+  <div class="body">
   <div class="grid" bind:this={grid}>
     {#each items as it, i (it.id)}
       {#if i === 0 && recentCount}<div class="label">Recent first</div>{/if}
@@ -190,7 +220,7 @@
         class="tile"
         class:sel={i === sel}
         onpointermove={() => (sel = i)}
-        onclick={(e) => pick(i, e.shiftKey)}
+        onclick={(e) => pick(i, e.altKey ? "picture" : e.shiftKey ? "file" : "link")}
         title={displayName(it)}
       >
         {#if it.kind === "text"}
@@ -203,16 +233,39 @@
         {#if it.on_discord}<span class="dc" title="On Discord: Enter copies the link"><Icon name="link" size={11} /></span>{/if}
       </button>
     {:else}
-      <p class="empty">{query.trim() ? "No memes match" : "No memes yet"}</p>
+      <p class="empty">{query.trim() || filter ? "No memes match" : "No memes yet"}</p>
     {/each}
+  </div>
+
+  <aside class="preview">
+    {#if current}
+      <div class="stage">
+        {#if current.kind === "text"}
+          <p class="ptext">{current.text_preview || current.title}</p>
+        {:else if current.kind === "video"}
+          <!-- svelte-ignore a11y_media_has_caption -->
+          <video src={fileSrc(current.media_path)} poster={fileSrc(current.thumb_path)} autoplay muted loop playsinline></video>
+        {:else}
+          <img src={fileSrc(current.media_path ?? current.thumb_path)} alt="" draggable="false" />
+        {/if}
+      </div>
+      <div class="pname" title={displayName(current)}>{displayName(current)}</div>
+      <div class="pmeta">
+        {#if current.width}{current.width}×{current.height}{/if}
+        {#if current.kind === "video"} · {formatDuration(current.duration_ms)}{/if}
+        {#if current.on_discord} · on Discord{/if}
+      </div>
+    {/if}
+  </aside>
   </div>
 
   <footer>
     {#if error}
       <span class="err">{error}</span>
     {:else}
-      <span><kbd>Enter</kbd> {autopaste ? "paste" : "copy"} link</span>
-      <span><kbd>Shift</kbd>+<kbd>Enter</kbd> {autopaste ? "paste" : "copy"} file</span>
+      <span><kbd>Enter</kbd> link</span>
+      <span><kbd>Shift</kbd>+<kbd>Enter</kbd> file</span>
+      <span><kbd>Alt</kbd>+<kbd>Enter</kbd> picture</span>
       <span><kbd>Esc</kbd> close</span>
     {/if}
     <span class="grow"></span>
@@ -250,6 +303,87 @@
     outline: none;
     color: var(--text);
     font: 17px var(--font);
+  }
+  .filters {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .filters button {
+    background: none;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    color: var(--text-2);
+    font: 12px var(--font);
+    padding: 3px 10px;
+    cursor: pointer;
+  }
+  .filters button:hover {
+    background: var(--bg-2);
+  }
+  .filters button.on {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    border-color: var(--accent-line);
+  }
+  .tabhint {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--text-3);
+  }
+  .body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  .preview {
+    width: 250px;
+    flex: none;
+    border-left: 1px solid var(--line);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+  .stage {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    place-items: center;
+    background: var(--bg);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  .stage img,
+  .stage video {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+  }
+  .ptext {
+    margin: 0;
+    padding: 10px;
+    font-size: 12px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    overflow: hidden;
+    max-height: 100%;
+    color: var(--text-2);
+  }
+  .pname {
+    font-weight: 600;
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pmeta {
+    font-size: 11px;
+    color: var(--text-3);
   }
   .grid {
     flex: 1;

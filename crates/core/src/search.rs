@@ -19,6 +19,10 @@ pub enum Sort {
     Title,
     Largest,
     Random,
+    /// Used most often first.
+    MostUsed,
+    /// Used often and lately first (the quick picker).
+    Frecent,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -126,6 +130,7 @@ pub fn build_terms(terms: &[Term], req: &SearchRequest) -> Built {
     let mut match_parts: Vec<String> = Vec::new();
     let mut join_fts = false;
     let mut by_use = false;
+    let mut in_trash = false;
 
     if let Some(fid) = req.folder_id {
         wheres.push(format!("EXISTS (SELECT 1 FROM item_folders m WHERE m.item_id = i.id AND m.folder_id IN ({FOLDER_TREE_BY_ID}))"));
@@ -199,6 +204,11 @@ pub fn build_terms(terms: &[Term], req: &SearchRequest) -> Built {
                         if matches!(v.as_str(), "recent" | "used") && !*negate {
                             by_use = true;
                         }
+                        if matches!(v.as_str(), "trash" | "trashed" | "deleted") {
+                            // Handled below: every search is either in the trash or out of it.
+                            in_trash = !*negate;
+                            continue;
+                        }
                         let cond = match v.as_str() {
                             "recent" | "used" => "i.last_used_at IS NOT NULL",
                             "fav" | "favorite" | "favourite" | "starred" => "i.favorite = 1",
@@ -220,6 +230,8 @@ pub fn build_terms(terms: &[Term], req: &SearchRequest) -> Built {
         }
     }
 
+    wheres.push(if in_trash { "i.deleted_at IS NOT NULL" } else { "i.deleted_at IS NULL" }.into());
+
     let fts_match = if match_parts.is_empty() {
         None
     } else {
@@ -228,6 +240,7 @@ pub fn build_terms(terms: &[Term], req: &SearchRequest) -> Built {
     };
 
     let order_sql = match req.sort {
+        Sort::Auto if in_trash => "i.deleted_at DESC, i.id DESC".to_string(),
         Sort::Auto if by_use => "i.last_used_at DESC, i.id DESC".to_string(),
         Sort::Auto if join_fts => "items_fts.rank, i.added_at DESC".to_string(),
         Sort::Auto | Sort::Newest => "i.added_at DESC, i.id DESC".to_string(),
@@ -237,6 +250,12 @@ pub fn build_terms(terms: &[Term], req: &SearchRequest) -> Built {
         Sort::Title => "CASE WHEN i.title = '' THEN 1 ELSE 0 END, i.title COLLATE NOCASE, i.source_name COLLATE NOCASE".to_string(),
         Sort::Largest => "i.size DESC".to_string(),
         Sort::Random => format!("seeded_rank(i.id, {}), i.id", req.seed.unwrap_or_else(crate::now_ms)),
+        Sort::MostUsed => "i.use_count DESC, i.last_used_at DESC, i.added_at DESC".to_string(),
+        // Uses count less the longer ago the last one was (half after about 3 days).
+        Sort::Frecent => format!(
+            "(i.use_count + 0.5) / (1.0 + ({} - COALESCE(i.last_used_at, 0)) / 259200000.0) DESC, i.added_at DESC",
+            crate::now_ms()
+        ),
     };
 
     Built {

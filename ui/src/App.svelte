@@ -20,6 +20,7 @@
   import FolderPicker from "./lib/FolderPicker.svelte";
   import LocationBar from "./lib/LocationBar.svelte";
   import TagDialog from "./lib/TagDialog.svelte";
+  import TagMode from "./lib/TagMode.svelte";
   import SettingsDialog from "./lib/SettingsDialog.svelte";
   import ShortcutsDialog from "./lib/ShortcutsDialog.svelte";
 
@@ -111,6 +112,7 @@
 
   onMount(() => {
     store.refreshAll();
+    api.discordCopyLimit().then((mb) => (store.discordMb = mb), () => {});
     store.refreshDiscord();
     api.importStatus().then((p) => (store.importProgress = p.running ? p : null));
 
@@ -211,7 +213,7 @@
       return;
     }
     // Dialogs handle their own keys.
-    if (store.viewerId != null || store.picker || store.duplicatesOpen || store.tagIds || store.showSettings || store.showShortcuts) return;
+    if (store.viewerId != null || store.picker || store.duplicatesOpen || store.tagIds || store.tagMode || store.showSettings || store.showShortcuts) return;
     if (e.key === "?" || (e.key === "/" && e.shiftKey)) {
       e.preventDefault();
       store.showShortcuts = true;
@@ -246,6 +248,9 @@
       actions.remove(ids);
     } else if (e.key.toLowerCase() === "f" && !ctrl && ids.length) {
       actions.toggleFavorite(ids);
+    } else if (e.key === "T" && e.shiftKey && !ctrl && store.items.length && store.view !== "trash") {
+      e.preventDefault();
+      store.tagMode = true;
     } else if (e.key.toLowerCase() === "t" && !ctrl && ids.length) {
       e.preventDefault();
       actions.addTags(ids);
@@ -320,6 +325,9 @@
 {/if}
 {#if store.picker}
   <FolderPicker />
+{/if}
+{#if store.tagMode}
+  <TagMode />
 {/if}
 {#if store.tagIds}
   <TagDialog />

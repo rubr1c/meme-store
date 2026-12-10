@@ -22,7 +22,7 @@ const MIN_TEXT_MATCH: f64 = 0.6;
 /// their text, deletions, or pairs marked "not duplicates".
 const DUP_FINGERPRINT: &str = "SELECT
     (SELECT COUNT(*) || ':' || TOTAL(phash) || ':' || TOTAL(width) || ':' || TOTAL(height) || ':' || COALESCE(MAX(id), 0)
-       FROM items WHERE phash IS NOT NULL AND kind != 'text')
+       FROM items WHERE phash IS NOT NULL AND kind != 'text' AND deleted_at IS NULL)
     || '|' || (SELECT COUNT(*) || ':' || COALESCE(MAX(done_at), 0) FROM ocr)
     || '|' || (SELECT COUNT(*) FROM not_duplicates)";
 
@@ -96,7 +96,7 @@ impl Library {
             let mut st = conn.prepare(
                 "SELECT i.id, i.kind, i.width, i.height, i.duration_ms, i.phash, COALESCE(o.text, '')
                  FROM items i LEFT JOIN ocr o ON o.item_id = i.id
-                 WHERE i.phash IS NOT NULL AND i.kind != 'text'",
+                 WHERE i.phash IS NOT NULL AND i.kind != 'text' AND i.deleted_at IS NULL",
             )?;
             let items = st
                 .query_map([], |r| {
@@ -229,7 +229,8 @@ impl Library {
             crate::fts::reindex_item(&tx, keep)?;
             tx.commit()?;
         }
-        self.delete_items(&others)?;
+        // To the trash, so a wrong pick can be undone.
+        self.trash_items(&others)?;
         Ok(())
     }
 }
@@ -300,7 +301,8 @@ mod tests {
 
         lib.merge_duplicates(1, &[2]).unwrap();
         let kept = lib.get_item(1).unwrap();
-        assert!(lib.get_item(2).is_err(), "the other copy is gone");
+        assert_eq!(lib.trashed_ids(None).unwrap(), vec![2], "the other copy goes to the trash");
+        assert!(lib.duplicate_groups().unwrap().is_empty(), "and out of the duplicates");
         assert_eq!(kept.folders.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["reactions"]);
         assert_eq!(kept.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), vec!["cat"]);
         assert!(kept.summary.favorite);

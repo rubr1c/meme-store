@@ -119,7 +119,12 @@
       </section>
 
       <section>
-        <button class="danger full" onclick={() => actions.remove(store.selectedIds)}><Icon name="trash" size={14} />Delete {store.selected.size} memes</button>
+        {#if store.view === "trash"}
+          <button class="full" onclick={() => actions.restore(store.selectedIds)}><Icon name="refresh" size={14} />Restore {store.selected.size} memes</button>
+          <button class="danger full" onclick={() => actions.deleteForever(store.selectedIds)}><Icon name="trash" size={14} />Delete {store.selected.size} for good</button>
+        {:else}
+          <button class="danger full" onclick={() => actions.remove(store.selectedIds)}><Icon name="trash" size={14} />Move {store.selected.size} memes to the trash</button>
+        {/if}
       </section>
     </div>
   {:else if detail}
@@ -263,7 +268,12 @@
       </section>
 
       <section>
-        <button class="danger full" onclick={() => actions.remove([d.id])}><Icon name="trash" size={14} />Delete</button>
+        {#if store.view === "trash"}
+          <button class="full" onclick={() => actions.restore([d.id])}><Icon name="refresh" size={14} />Restore</button>
+          <button class="danger full" onclick={() => actions.deleteForever([d.id])}><Icon name="trash" size={14} />Delete for good</button>
+        {:else}
+          <button class="danger full" onclick={() => actions.remove([d.id])}><Icon name="trash" size={14} />Move to trash</button>
+        {/if}
       </section>
     </div>
   {:else}

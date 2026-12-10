@@ -46,8 +46,13 @@
       {#if n === 1 && !store.picking}
         <button class="ghost" onclick={() => store.startPicking()} title="Pick more memes with plain clicks, gaps allowed (or Ctrl+click)"><Icon name="check" size={13} />Select more</button>
       {/if}
+      {#if store.view === "trash"}
+        <button onclick={() => actions.restore(store.selectedIds)} title="Put back where they were"><Icon name="refresh" size={13} />Restore</button>
+        <button class="danger" onclick={() => actions.deleteForever(store.selectedIds)} title="Delete for good (Del)"><Icon name="trash" size={13} />Delete for good</button>
+      {:else}
       <button onclick={() => actions.openPicker("move", store.selectedIds)} title="Move to another folder (M)"><Icon name="folder" size={13} />Move</button>
       <button onclick={() => actions.openPicker("add", store.selectedIds)} title="Also put in other folders, one copy of the file (A)"><Icon name="folder-plus" size={13} />Add to</button>
+      {/if}
       {#if store.folderId != null}
         <button onclick={() => actions.removeFromFolder(store.selectedIds, store.folderId!)} title="Take out of this folder only"><Icon name="x" size={13} />Remove</button>
       {/if}
@@ -55,12 +60,22 @@
     </div>
   {:else if store.items.length}
     <div class="sel">
+      {#if store.view !== "trash"}
+        <button class="ghost" class:accent={store.view === "untagged"} onclick={() => (store.tagMode = true)} title="Go through these memes one by one and tag them (Shift+T)"><Icon name="tag" size={13} />Tag one by one</button>
+      {/if}
+      {#if store.view === "trash"}
+        <span class="faint">Memes here are deleted for good after 30 days</span>
+        <button class="danger" onclick={() => actions.emptyTrash()}><Icon name="trash" size={13} />Empty trash</button>
+      {/if}
       <button class="ghost" onclick={() => store.startPicking()} title="Tick several memes with plain clicks, gaps allowed (or Ctrl+click)"><Icon name="check" size={13} />Select</button>
     </div>
   {/if}
 </div>
 
 <style>
+  .accent {
+    color: var(--accent-text);
+  }
   .fuzzy {
     font-size: 12px;
     color: var(--warn);

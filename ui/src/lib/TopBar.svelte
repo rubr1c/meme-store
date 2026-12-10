@@ -161,6 +161,7 @@
     { id: "posted_oldest", label: "Oldest original" },
     { id: "title", label: "Name" },
     { id: "largest", label: "Largest" },
+    { id: "most_used", label: "Most used" },
     { id: "random", label: "Random" },
   ];
 

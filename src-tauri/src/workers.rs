@@ -242,6 +242,10 @@ impl Ctx {
 
     async fn upload(&self, job: &Job) -> Result<(), Failure> {
         let Some(id) = job.item_id else { return Ok(()) };
+        // Trashed while waiting: skip it (restoring queues it again).
+        if self.lib.is_trashed(id).unwrap_or(false) {
+            return Ok(());
+        }
         let Some(client) = self.discord.client() else {
             return Err(Failure::Wait { error: "Discord bot not connected".into(), after_ms: 60 * 1000 });
         };

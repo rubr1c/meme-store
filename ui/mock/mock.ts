@@ -6,7 +6,7 @@ type Item = {
   id: number; kind: string; ext: string; width: number | null; height: number | null; duration_ms: number | null;
   title: string; source_name: string; favorite: boolean; media_path: string | null; thumb_path: string | null;
   text_preview: string; on_discord: boolean; tags: { name: string; source: string }[]; folders: number[];
-  ocr_text: string | null; note: string; text_body: string;
+  ocr_text: string | null; note: string; text_body: string; size: number;
 };
 
 const A = "/mock/assets/";
@@ -23,6 +23,7 @@ let pickerHotkey = "Ctrl+Shift+Space";
 let pickerAutopaste = true;
 const usedAt = new Map<number, number>([[4, 2], [2, 1]]);
 let notDuplicates: string[] = [];
+let discordMb = 10;
 let watches: { path: string; folder_id: number | null; since: number }[] = [{ path: "C:\\Users\\me\\Downloads", folder_id: 1, since: Date.now() }];
 /** Mock "close matches": `C0DE` stands for the OCR-misread `code`. */
 const fold = (s: string) => s.toLowerCase().replace(/0/g, "o").replace(/[1l|]/g, "i");
@@ -43,6 +44,7 @@ items[0].favorite = true;
 items[0].folders.push(5); // one meme in two folders
 items[3].on_discord = true;
 items[5].duration_ms = 4000;
+items[5].size = 23 * 1048576; // over Discord's 10 MB: offers "Copy for Discord"
 items[5].thumb_path = A + "test-clip.jpg";
 for (const it of items) it.text_preview = it.text_body.slice(0, 280);
 
@@ -52,12 +54,20 @@ function mk(id: number, kind: string, file: string, folder: number | null, manua
     duration_ms: null, title: "", source_name: file, favorite: false,
     media_path: file ? A + file : null, thumb_path: kind === "image" || kind === "gif" ? A + file : null,
     text_preview: "", on_discord: false, folders: folder == null ? [] : [folder], ocr_text: ocr, note: "", text_body: "",
+    size: kind === "text" ? 0 : 120_000,
     tags: [...manual, ...auto].map((name) => ({ name, source: "manual" })),
   };
 }
 
+/** Trashed memes: id → when. */
+const trashed = new Map<number, number>();
+const useCount = new Map<number, number>();
+const live = () => items.filter((i) => !trashed.has(i.id));
+
 function matches(it: Item, q: string): boolean {
+  if (trashed.has(it.id) !== /(^|\s)is:trash\b/.test(q)) return false;
   return q.split(/\s+/).filter(Boolean).every((t) => {
+    if (t === "is:trash") return true;
     if (t.startsWith("tag:")) return it.tags.some((x) => x.name === t.slice(4));
     if (t.startsWith("type:")) return it.kind === t.slice(5);
     if (t === "is:fav") return it.favorite;
@@ -85,21 +95,24 @@ function pathOf(id: number): string {
 
 function tagCounts() {
   const m = new Map<string, number>();
-  for (const it of items) for (const t of it.tags) m.set(t.name, (m.get(t.name) ?? 0) + 1);
+  for (const it of live()) for (const t of it.tags) m.set(t.name, (m.get(t.name) ?? 0) + 1);
   return [...m].map(([name, count], i) => ({ id: i + 1, name, count })).sort((a, b) => b.count - a.count);
 }
 
 mockWindows("main");
 mockIPC(
-  (cmd, args: any) => {
+  async (cmd, args: any) => {
     switch (cmd) {
       case "library_info":
         return {
           root: "C:\\mock",
           ffmpeg: true,
           stats: {
-            items: items.length, images: 4, gifs: 1, videos: 1, texts: 1, favorites: items.filter((i) => i.favorite).length,
-            untagged: items.filter((i) => !i.tags.length).length, unfiled: items.filter((i) => !i.folders.length).length, on_discord: 1, bytes: 1_234_567,
+            items: live().length, images: live().filter((i) => i.kind === "image").length, gifs: live().filter((i) => i.kind === "gif").length,
+            videos: live().filter((i) => i.kind === "video").length, texts: live().filter((i) => i.kind === "text").length,
+            favorites: live().filter((i) => i.favorite).length,
+            untagged: live().filter((i) => !i.tags.length).length, unfiled: live().filter((i) => !i.folders.length).length, on_discord: 1, bytes: 1_234_567,
+            trashed: trashed.size,
           },
         };
       case "search": {
@@ -118,13 +131,15 @@ mockIPC(
             fuzzy = list.length > 0;
           }
         }
+        if (/is:trash/.test(r.query)) list.sort((a, b) => trashed.get(b.id)! - trashed.get(a.id)!);
+        if (r.sort === "most_used") list.sort((a, b) => (useCount.get(b.id) ?? 0) - (useCount.get(a.id) ?? 0));
         if (r.sort === "random") list = [...list].sort((a, b) => ((a.id * 7919 + (r.seed ?? 0)) % 101) - ((b.id * 7919 + (r.seed ?? 0)) % 101));
         return { items: list.slice(r.offset, r.offset + r.limit), total: list.length, fuzzy };
       }
       case "get_item": {
         const it = items.find((i) => i.id === args.id)!;
         return {
-          ...it, hash: "ab".repeat(32), size: 120_000,
+          ...it, hash: "ab".repeat(32),
           folders: it.folders.map((id) => ({ id, name: folders.find((f) => f.id === id)?.name ?? "", path: pathOf(id) })),
           created_at: Date.now() - 86_400_000 * 30,
           added_at: Date.now(),
@@ -196,9 +211,22 @@ mockIPC(
       }
       case "delete_items":
         items = items.filter((i) => !args.ids.includes(i.id));
+        for (const id of args.ids) trashed.delete(id);
         return args.ids.length;
+      case "trash_items":
+        for (const id of args.ids) trashed.set(id, Date.now());
+        return args.ids.length;
+      case "restore_items":
+        for (const id of args.ids) trashed.delete(id);
+        return args.ids.length;
+      case "empty_trash": {
+        const n = trashed.size;
+        items = items.filter((i) => !trashed.has(i.id));
+        trashed.clear();
+        return n;
+      }
       case "list_folders":
-        return folders.map((f) => ({ ...f, count: items.filter((i) => i.folders.includes(f.id)).length }));
+        return folders.map((f) => ({ ...f, count: live().filter((i) => i.folders.includes(f.id)).length }));
       case "list_tags":
         return tagCounts();
       case "list_saved_searches":
@@ -249,18 +277,21 @@ mockIPC(
       case "picker_recent":
         return [...usedAt.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => items.find((i) => i.id === id)).filter(Boolean);
       case "mark_used":
-        for (const id of args.ids) usedAt.set(id, Date.now());
+        for (const id of args.ids) {
+          usedAt.set(id, Date.now());
+          useCount.set(id, (useCount.get(id) ?? 0) + 1);
+        }
         return null;
       case "duplicate_groups": {
         // The two "monday"-style pictures pretend to be the same meme.
-        const g = [1, 2].filter((id) => items.some((i) => i.id === id));
+        const g = [1, 2].filter((id) => live().some((i) => i.id === id));
         return g.length === 2 && !notDuplicates.includes(g.join()) ? [g] : [];
       }
       case "mark_not_duplicates":
         notDuplicates.push([...args.ids].sort().join());
         return null;
       case "merge_duplicates":
-        items = items.filter((i) => !args.others.includes(i.id));
+        for (const id of args.others) trashed.set(id, Date.now());
         return null;
       case "picker_pick":
         usedAt.set(args.id, Date.now());
@@ -289,6 +320,18 @@ mockIPC(
       case "copy_image":
       case "open_library_folder":
         return null;
+      case "copy_for_discord": {
+        const it = items.find((i) => i.id === args.id)!;
+        await new Promise((r) => setTimeout(r, 900));
+        const limit = discordMb * 1048576;
+        return it.size > limit
+          ? { shrunk: true, size: Math.round(limit * 0.86), original: it.size, limit_mb: discordMb }
+          : { shrunk: false, size: it.size, original: it.size, limit_mb: discordMb };
+      }
+      case "discord_copy_limit":
+        return discordMb;
+      case "set_discord_copy_limit":
+        return (discordMb = Math.min(500, Math.max(1, args.mb)));
       case "app_version":
         return "0.1.13 (mock)";
       case "watch_list":

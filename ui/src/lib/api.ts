@@ -1,7 +1,7 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 
 export type Kind = "image" | "gif" | "video" | "text";
-export type Sort = "auto" | "newest" | "oldest" | "posted_newest" | "posted_oldest" | "title" | "largest" | "random";
+export type Sort = "auto" | "newest" | "oldest" | "posted_newest" | "posted_oldest" | "title" | "largest" | "random" | "most_used" | "frecent";
 
 export interface ItemSummary {
   id: number;
@@ -17,6 +17,8 @@ export interface ItemSummary {
   thumb_path: string | null;
   text_preview: string;
   on_discord: boolean;
+  /** File size in bytes. */
+  size: number;
 }
 
 export interface ItemTag { name: string; source: string }
@@ -46,6 +48,8 @@ export interface SavedSearch { id: number; name: string; query: string }
 export interface LibraryStats {
   items: number; images: number; gifs: number; videos: number; texts: number;
   favorites: number; untagged: number; unfiled: number; on_discord: number; bytes: number;
+  /** In the trash (not counted in the others). */
+  trashed: number;
 }
 export interface LibraryInfo { root: string; stats: LibraryStats; ffmpeg: boolean; ocr: string | null }
 export interface KindStats { kind: string; queued: number; running: number; failed: number }
@@ -106,7 +110,15 @@ export const api = {
   itemMemberships: (ids: number[]) => invoke<[number, number][]>("item_memberships", { ids }),
   setMemberships: (ids: number[], pairs: [number, number][]) => invoke<void>("set_memberships", { ids, pairs }),
   folderCountsFor: (ids: number[]) => invoke<[number, number][]>("folder_counts_for", { ids }),
+  /** Delete for good (from the trash). */
   deleteItems: (ids: number[]) => invoke<number>("delete_items", { ids }),
+  trashItems: (ids: number[]) => invoke<number>("trash_items", { ids }),
+  restoreItems: (ids: number[]) => invoke<number>("restore_items", { ids }),
+  emptyTrash: () => invoke<number>("empty_trash"),
+  /** Copy so it fits Discord's limit: the file, or a shrunk copy of it. */
+  copyForDiscord: (id: number) => invoke<{ shrunk: boolean; size: number; original: number; limit_mb: number }>("copy_for_discord", { id }),
+  discordCopyLimit: () => invoke<number>("discord_copy_limit"),
+  setDiscordCopyLimit: (mb: number) => invoke<number>("set_discord_copy_limit", { mb }),
   createTextItem: (title: string, body: string, folderId: number | null, tags: string[]) =>
     invoke<number>("create_text_item", { title, body, folderId, tags }),
 
@@ -174,7 +186,7 @@ export const api = {
   pickerSetAutopaste: (on: boolean) => invoke<void>("picker_set_autopaste", { on }),
   pickerRecent: () => invoke<ItemSummary[]>("picker_recent"),
   /** Copy a meme from the picker ("link": its Discord link, or the file if it has none). */
-  pickerPick: (id: number, mode: "link" | "file") => invoke<"link" | "file" | "text">("picker_pick", { id, mode }),
+  pickerPick: (id: number, mode: "link" | "file" | "picture") => invoke<"link" | "file" | "picture" | "text">("picker_pick", { id, mode }),
   revealItem: (id: number) => invoke<void>("reveal_item", { id }),
   /** Tags on any of these memes, with how many of them have each. */
   tagsFor: (ids: number[]) => invoke<[string, number][]>("tags_for", { ids }),

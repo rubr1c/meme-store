@@ -15,6 +15,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration { sql: include_str!("../migrations/002_manual_tags_backup.sql"), after: Some(reindex_all) },
     Migration { sql: include_str!("../migrations/003_multi_folder.sql"), after: None },
     Migration { sql: include_str!("../migrations/004_recent_and_duplicates.sql"), after: Some(recent_from_picker) },
+    Migration { sql: include_str!("../migrations/005_trash_and_use_count.sql"), after: None },
 ];
 
 /// The quick picker (0.1.10) kept its recent picks in a setting: move them into
@@ -250,5 +251,42 @@ mod tests {
         conn.execute("DELETE FROM items WHERE id = 2", []).unwrap();
         let pairs: i64 = conn.query_row("SELECT COUNT(*) FROM not_duplicates", [], |r| r.get(0)).unwrap();
         assert_eq!(pairs, 0, "pairs go with their memes");
+    }
+
+    /// 005: a v4 library gets the trash column (nothing in it) and use counts from its history.
+    #[test]
+    fn migrates_v4_library_to_trash_and_use_counts() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        for m in &MIGRATIONS[..4] {
+            conn.execute_batch(m.sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 4).unwrap();
+        conn.execute_batch(
+            "INSERT INTO items(id, kind, hash, ext, size, created_at, added_at, favorite, last_used_at) VALUES
+               (1, 'image', 'h1', 'png', 10, 0, 5, 1, 1000), (2, 'gif', 'h2', 'gif', 10, 0, 6, 0, NULL),
+               (3, 'video', 'h3', 'mp4', 10, 0, 7, 0, 2000);
+             INSERT INTO folders(id, parent_id, name, created_at) VALUES (1, NULL, 'reactions', 0);
+             INSERT INTO item_folders(item_id, folder_id, added_at) VALUES (1, 1, 0), (2, 1, 0);
+             INSERT INTO tags(id, name) VALUES (1, 'cat');
+             INSERT INTO item_tags(item_id, tag_id, source) VALUES (2, 1, 'manual');",
+        )
+        .unwrap();
+
+        migrate(&mut conn).unwrap();
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v as usize, SCHEMA_VERSION);
+        let rows: Vec<(i64, Option<i64>, i64, i64)> = conn
+            .prepare("SELECT id, deleted_at, use_count, favorite FROM items ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(rows, vec![(1, None, 1, 1), (2, None, 0, 0), (3, None, 1, 0)], "nothing trashed, used ones count once");
+        let kept: (i64, i64) = conn
+            .query_row("SELECT (SELECT COUNT(*) FROM item_folders), (SELECT COUNT(*) FROM item_tags)", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(kept, (2, 1), "folders and tags untouched");
     }
 }

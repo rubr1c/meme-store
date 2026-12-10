@@ -50,6 +50,8 @@ pub struct ItemSummary {
     pub thumb_path: Option<String>,
     pub text_preview: String,
     pub on_discord: bool,
+    /// File size in bytes (0 for text memes).
+    pub size: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -86,6 +88,8 @@ pub struct ItemDetail {
     #[serde(flatten)]
     pub summary: ItemSummary,
     pub hash: Option<String>,
+    /// Same as `summary.size` (which is what gets sent to the window).
+    #[serde(skip_serializing)]
     pub size: i64,
     pub note: String,
     pub text_body: String,
@@ -155,4 +159,7 @@ pub struct LibraryStats {
     pub unfiled: i64,
     pub on_discord: i64,
     pub bytes: i64,
+    /// Memes in the trash (not counted in the rest).
+    #[serde(default)]
+    pub trashed: i64,
 }

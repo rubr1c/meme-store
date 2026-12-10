@@ -21,7 +21,7 @@ The library lives in `%APPDATA%\com.memestore.desktop\library` (shared by dev an
 ## Using it
 
 - **Import**: drag files or folders onto the window, or use *Import files* / *Import folder*. Subfolders become library folders. `.txt` files become text memes.
-- **Quick picker**: press `Ctrl+Shift+Space` in any app (or *Picker* in the top bar). Type to search, arrows to move, `Enter` pastes the meme's Discord link into the app you were in (the file if it isn't on Discord yet), `Shift+Enter` pastes the file itself, text memes paste their text. Untick *Paste for me* to only copy. Click the shortcut in the picker's corner to change it. Memes you used lately come first. Works whenever Meme Store is running, also from the tray.
+- **Quick picker**: press `Ctrl+Shift+Space` in any app (or *Picker* in the top bar). Type to search, arrows to move, `Enter` pastes the meme's Discord link into the app you were in (the file if it isn't on Discord yet), `Shift+Enter` pastes the file itself, `Alt+Enter` pastes it as a picture, text memes paste their text. `Tab` switches between All, Favorites, GIFs, Videos, Pictures and Text; the highlighted meme plays in the preview on the right. Untick *Paste for me* to only copy. Click the shortcut in the picker's corner to change it. The memes you use most (and lately) come first. Works whenever Meme Store is running, also from the tray.
 - **Recently used**: every meme you copy (file, picture, Discord link, text) or pick in the quick picker shows up here, latest first.
 - **Tray**: closing the window keeps Meme Store running in the tray (the picker hotkey, uploads and backups keep working). Click the tray icon or the pinned taskbar icon to open it again; right-click the tray icon to *Quit*.
 - **Tidy up**: *No tags* and *No folder* list memes still to sort (select all, then `M`/`A`/tag them). *Duplicates* shows memes that look like the same picture with the same text (reposts, re-saves, resized copies), one group at a time: *Keep this* keeps that copy and deletes the others, after moving their folders, tags and Discord copy over; *Not duplicates* stops showing that group. Keys: `1`–`9` keep, `S` skip, `Esc` close.
@@ -31,6 +31,9 @@ The library lives in `%APPDATA%\com.memestore.desktop\library` (shared by dev an
 - **Layout**: the button next to the sort menu switches between squares and *rows*, where every meme keeps its shape. *Random* order stays the same while you scroll; the shuffle button next to it reshuffles. When new memes arrive while you are scrolled down or have memes selected, the grid stays put and a *new memes* button appears at the top instead.
 - **Viewer** (`Enter`): wheel or `+`/`-` zooms, drag to move around, double-click for actual size, `0` fits again. Videos: `Space` play/pause, `,` and `.` step one frame, `[` and `]` change the speed, *Copy frame* copies the current frame as a picture. `I` shows the text found in the meme, its tags and folders. Next/previous keeps going past the memes loaded so far.
 - **Settings** (gear icon or `Ctrl+,`): quick picker shortcut, layout, watch folders, the library folder and the version. `?` lists every key.
+- **Trash**: `Del` (or *Move to trash*) puts memes in the *Trash* (sidebar, under Tidy up) with Undo; they keep their folders, tags and Discord copy, so *Restore* brings everything back. In the Trash, `Del` / *Delete for good* removes them for good, *Empty trash* removes all of them, and anything left there goes by itself after 30 days. Adding the same file again takes it out of the trash. Duplicates you don't keep go to the trash too.
+- **Tag mode** (`Shift+T`, or *Tag one by one* above the grid): goes through the memes shown (for example *No tags*) one at a time, big, with the tag box ready. Type a tag and `Enter`; `Enter` on an empty box goes to the next meme; `←`/`→` move. Chips offer your tags that appear in the meme's text, the tags you just used, and your most used tags; nothing is tagged without you clicking or typing it.
+- **Copy for Discord**: Discord takes files up to 10 MB without Nitro (change it in Settings). For bigger memes the right-click menu and the viewer offer *Copy for Discord*, which makes a smaller copy that fits (videos re-encoded at the bitrate that fits, GIFs with fewer colors/frames, big pictures as JPEG) and copies that; the original stays as it is and the small copy is kept for next time. `Ctrl+C` on a too-big file offers it too.
 - **Watch folders** (Settings): pick folders such as Downloads or a screenshot folder; memes saved there later are added by themselves (into a library folder you choose) and uploaded to the vault like any new meme. Files already there when you start watching are left alone, and half-downloaded files are skipped until they are finished.
 - **Keys**:
 
@@ -47,7 +50,8 @@ The library lives in `%APPDATA%\com.memestore.desktop\library` (shared by dev an
   | `Shift+click` | Everything in between (`Ctrl+Shift+click`, or `Shift+click` in select mode, adds it to what is already picked) |
   | `Ctrl+arrows`, `Ctrl+Space` | Move without changing the selection, then tick the meme you are on |
   | `Enter` | Open viewer |
-  | `Del` | Delete |
+  | `Del` | Move to trash (in the Trash: delete for good) |
+  | `Shift+T` | Tag mode |
   | `/` | Search |
   | `Ctrl+Shift+C` | Copy as a picture (for apps that don't take files; also in the right-click menu) |
   | `Ctrl+,` | Settings |

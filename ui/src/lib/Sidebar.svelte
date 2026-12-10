@@ -17,12 +17,13 @@
     untagged: "tag",
     unfiled: "inbox",
     local: "upload",
+    trash: "trash",
   };
 
   function count(v: View): number | undefined {
     const s = store.info?.stats;
     if (!s) return undefined;
-    return { all: s.items, recent: undefined, fav: s.favorites, image: s.images, gif: s.gifs, video: s.videos, text: s.texts, untagged: s.untagged, unfiled: s.unfiled, local: s.items - s.on_discord }[v];
+    return { all: s.items, recent: undefined, fav: s.favorites, image: s.images, gif: s.gifs, video: s.videos, text: s.texts, untagged: s.untagged, unfiled: s.unfiled, local: s.items - s.on_discord, trash: s.trashed || undefined }[v];
   }
 
   let children = $derived.by(() => {
@@ -213,11 +214,14 @@
     {#each VIEWS.filter((v) => v.group === "tidy") as v (v.id)}
       {@render viewRow(v)}
     {/each}
-    <button class="row" class:active={store.duplicatesOpen} onclick={() => (store.duplicatesOpen = true)} title="Memes that look like the same picture: keep one, the rest go">
+    <button class="row" class:active={store.duplicatesOpen} onclick={() => (store.duplicatesOpen = true)} title="Memes that look like the same picture: keep one, the rest go to the trash">
       <Icon name="copy" size={15} />
       <span class="label">Duplicates</span>
       <span class="count">{store.duplicates.length || ""}</span>
     </button>
+    {#each VIEWS.filter((v) => v.group === "trash") as v (v.id)}
+      {@render viewRow(v)}
+    {/each}
   </section>
 
   <section>

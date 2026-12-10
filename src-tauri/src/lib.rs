@@ -11,8 +11,11 @@ mod workers;
 use meme_core::Library;
 use state::{AppState, ImportProgress};
 use std::sync::{Arc, Mutex};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tokio::sync::Notify;
+
+/// Memes stay in the trash this long before they are deleted for good.
+const TRASH_DAYS: i64 = 30;
 
 pub fn run() {
     tracing_subscriber::fmt()
@@ -105,6 +108,22 @@ pub fn run() {
             discord::start(app.handle().clone(), &state);
             picker::setup(app.handle(), &state.lib);
             watch::start(app.handle().clone(), &state);
+            // The trash keeps memes for 30 days.
+            let (lib2, handle) = (state.lib.clone(), app.handle().clone());
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let l = lib2.clone();
+                    match tauri::async_runtime::spawn_blocking(move || l.purge_trash(TRASH_DAYS)).await {
+                        Ok(Ok(n)) if n > 0 => {
+                            tracing::info!("emptied {n} memes older than {TRASH_DAYS} days from the trash");
+                            let _ = handle.emit("library-changed", ());
+                        }
+                        Ok(Err(e)) => tracing::error!("emptying old trash: {e:#}"),
+                        _ => {}
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(6 * 60 * 60)).await;
+                }
+            });
             if let Err(e) = tray::setup(app.handle()) {
                 tracing::error!("tray icon: {e:#}");
             }
@@ -126,6 +145,12 @@ pub fn run() {
             commands::set_memberships,
             commands::folder_counts_for,
             commands::delete_items,
+            commands::trash_items,
+            commands::restore_items,
+            commands::empty_trash,
+            commands::copy_for_discord,
+            commands::discord_copy_limit,
+            commands::set_discord_copy_limit,
             commands::create_text_item,
             commands::list_folders,
             commands::create_folder,

@@ -42,7 +42,7 @@ pub fn setup(app: &AppHandle, lib: &meme_core::Library) {
 fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let win = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         .title("Meme picker")
-        .inner_size(760.0, 520.0)
+        .inner_size(940.0, 540.0)
         .decorations(false)
         .resizable(false)
         .always_on_top(true)
@@ -144,8 +144,9 @@ pub fn picker_recent(state: State<'_, AppState>) -> CmdResult<Vec<meme_core::mod
     Ok(state.lib.recently_used(RECENT_MAX)?)
 }
 
-/// Copy the meme: its Discord link (`mode` "link"; the file if there's no link yet) or the file
-/// itself ("file"). Text memes copy their text. Then close the picker and, if enabled, paste
+/// Copy the meme: its Discord link (`mode` "link"; the file if there's no link yet), the file
+/// itself ("file") or a picture of it ("picture": for apps that don't take files; a video's
+/// thumbnail frame). Text memes copy their text. Then close the picker and, if enabled, paste
 /// into the app that was in front. Returns what was copied: "link", "file" or "text".
 #[tauri::command]
 pub async fn picker_pick(app: AppHandle, state: State<'_, AppState>, id: i64, mode: String) -> CmdResult<String> {
@@ -155,6 +156,14 @@ pub async fn picker_pick(app: AppHandle, state: State<'_, AppState>, id: i64, mo
         "text"
     } else {
         let client = state.discord.client();
+        let picture = if mode == "picture" {
+            match item.summary.kind {
+                Kind::Video => item.summary.thumb_path.clone(),
+                _ => item.summary.media_path.clone(),
+            }
+        } else {
+            None
+        };
         let link = if mode == "link" {
             match tokio::time::timeout(LINK_WAIT, sync::fresh_link(&state.lib, client.as_ref(), id)).await {
                 Ok(Ok(LinkResult::Ready { url })) => Some(url),
@@ -167,12 +176,18 @@ pub async fn picker_pick(app: AppHandle, state: State<'_, AppState>, id: i64, mo
         } else {
             None
         };
-        match link {
-            Some(url) => {
+        match (picture, link) {
+            (Some(png), _) => {
+                tokio::task::spawn_blocking(move || crate::clipboard::set_image(std::path::Path::new(&png)))
+                    .await
+                    .map_err(|e| CmdError(e.to_string()))??;
+                "picture"
+            }
+            (None, Some(url)) => {
                 crate::clipboard::set_text(&url)?;
                 "link"
             }
-            None => {
+            (None, None) => {
                 let (path, _) = state.lib.media_path(id)?.ok_or_else(|| CmdError("this meme's file is missing".into()))?;
                 crate::clipboard::set_files(&[path])?;
                 "file"

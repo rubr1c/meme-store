@@ -1,6 +1,7 @@
 import { SvelteSet } from "svelte/reactivity";
 import {
   api,
+  formatBytes,
   type Folder,
   type ImportProgress,
   type ItemSummary,
@@ -11,10 +12,10 @@ import {
   type TagCount,
 } from "./api";
 
-export type View = "all" | "recent" | "fav" | "untagged" | "unfiled" | "text" | "video" | "gif" | "image" | "local";
+export type View = "all" | "recent" | "fav" | "untagged" | "unfiled" | "text" | "video" | "gif" | "image" | "local" | "trash";
 
 /** Sidebar views. "tidy" ones sit under "Tidy up", next to Duplicates. */
-export const VIEWS: { id: View; label: string; filter: string; group: "main" | "tidy" }[] = [
+export const VIEWS: { id: View; label: string; filter: string; group: "main" | "tidy" | "trash" }[] = [
   { id: "all", label: "All memes", filter: "", group: "main" },
   { id: "recent", label: "Recently used", filter: "is:recent", group: "main" },
   { id: "fav", label: "Favorites", filter: "is:fav", group: "main" },
@@ -24,6 +25,7 @@ export const VIEWS: { id: View; label: string; filter: string; group: "main" | "
   { id: "text", label: "Text", filter: "type:text", group: "main" },
   { id: "untagged", label: "No tags", filter: "is:untagged", group: "tidy" },
   { id: "unfiled", label: "No folder", filter: "folder:none", group: "tidy" },
+  { id: "trash", label: "Trash", filter: "is:trash", group: "trash" },
 ];
 
 const PAGE = 400;
@@ -51,6 +53,10 @@ class AppStore {
   layout = $state<"grid" | "rows">((localStorage.getItem("layout") as "grid" | "rows") ?? "grid");
   showSettings = $state(false);
   showShortcuts = $state(false);
+  /** Discord's upload limit for "Copy for Discord", in MB (10 without Nitro). */
+  discordMb = $state(10);
+  /** Tag mode (one meme at a time) is open. */
+  tagMode = $state(false);
   /** Memes whose tags are being edited in the tag dialog (T). */
   tagIds = $state<number[] | null>(null);
 
@@ -184,6 +190,10 @@ class AppStore {
   #request() {
     return { query: this.effectiveQuery, folder_id: this.folderId, sort: this.sort, seed: this.seed };
   }
+  /** What the grid is showing (view, folder, search, sort), for things that go through it. */
+  currentRequest() {
+    return this.#request();
+  }
 
   /** "Random" again: a new shuffle. */
   reshuffle() {
@@ -198,7 +208,7 @@ class AppStore {
    */
   async backgroundRefresh() {
     this.refreshSidebarSoon();
-    const busy = this.scrolled || this.selected.size > 0 || this.picking || this.viewerId != null || this.tagIds != null;
+    const busy = this.scrolled || this.selected.size > 0 || this.picking || this.viewerId != null || this.tagIds != null || this.tagMode;
     if (!busy) return this.search();
     const probe = Math.min(60, this.items.length);
     try {
@@ -279,6 +289,11 @@ class AppStore {
 
   async refreshJobs() {
     this.jobStats = await api.jobStats();
+  }
+
+  /** Too big to send on Discord as it is. */
+  tooBigForDiscord(it: ItemSummary | undefined): boolean {
+    return !!it && it.kind !== "text" && it.size > this.discordMb * 1_048_576;
   }
 
   async refreshAll() {
@@ -393,6 +408,14 @@ function dropToast(id: number) {
   if (i >= 0) toasts.splice(i, 1);
 }
 
+/** Remove "working on it" toasts once the work is done. */
+function dropToastsLike(start: string) {
+  for (const t of toasts.filter((x) => x.text.startsWith(start))) {
+    clearTimeout(toastTimers.get(t.id));
+    dropToast(t.id);
+  }
+}
+
 /** Toasts with an action (Undo) stay at least 12 s, and don't go away while the pointer is on them. */
 export function toast(text: string, kind: Toast["kind"] = "info", ms = 2600, action?: Toast["action"]) {
   const id = ++toastSeq;
@@ -459,10 +482,36 @@ export const actions = {
     if (textOnly.length === 1 && textOnly[0].kind === "text") return actions.copyText(textOnly[0].id);
     try {
       const n = await api.copyFiles(ids);
-      toast(n === 1 ? "File copied — paste it in Discord" : `${n} files copied`, "success");
+      const big = textOnly.length === 1 && store.tooBigForDiscord(textOnly[0]) ? textOnly[0] : null;
+      if (big)
+        toast(`File copied, but it's ${formatBytes(big.size)}: over Discord's ${store.discordMb} MB`, "info", 8000, {
+          label: "Shrink it",
+          run: () => actions.copyForDiscord(big.id),
+        });
+      else toast(n === 1 ? "File copied — paste it in Discord" : `${n} files copied`, "success");
       usedSomething();
     } catch (e) {
       toast(String(e), "error");
+    }
+  },
+  /** Copy a copy that fits Discord's limit (made smaller if needed). */
+  async copyForDiscord(id: number) {
+    const it = store.items[store.indexOf(id)];
+    const slow = it && store.tooBigForDiscord(it) ? setTimeout(() => toast(`Making it fit ${store.discordMb} MB…`, "info", 60000), 150) : undefined;
+    try {
+      const r = await api.copyForDiscord(id);
+      dropToastsLike("Making it fit");
+      toast(
+        r.shrunk ? `Copied at ${formatBytes(r.size)} (was ${formatBytes(r.original)}) — paste it in Discord` : "It already fits — file copied",
+        "success",
+        4000,
+      );
+      usedSomething();
+    } catch (e) {
+      dropToastsLike("Making it fit");
+      toast(String(e), "error");
+    } finally {
+      clearTimeout(slow);
     }
   },
   async copyDiscordLinks(ids: number[]) {
@@ -551,17 +600,52 @@ export const actions = {
   openPicker(mode: PickerState["mode"], ids: number[]) {
     if (ids.length) store.picker = { mode, ids };
   },
+  /** Delete: to the trash (with Undo), or for good when already in the trash. */
   async remove(ids: number[]) {
     if (!ids.length) return;
+    if (store.view === "trash") return actions.deleteForever(ids);
+    await api.trashItems(ids);
+    store.clearSelection();
+    await store.refreshAll();
+    toast(`Moved ${count(ids)} to the trash`, "success", 8000, {
+      label: "Undo",
+      run: async () => {
+        await api.restoreItems(ids);
+        await store.refreshAll();
+      },
+    });
+  },
+  async restore(ids: number[]) {
+    if (!ids.length) return;
+    await api.restoreItems(ids);
+    store.clearSelection();
+    toast(`Restored ${count(ids)}`, "success");
+    await store.refreshAll();
+  },
+  async deleteForever(ids: number[]) {
+    if (!ids.length) return;
     const ok = await confirm(
-      ids.length === 1 ? "Delete meme?" : `Delete ${ids.length} memes?`,
-      "They'll be removed from the library (the library copy and thumbnail are deleted). Originals you imported from elsewhere on disk are not touched.",
-      { confirmLabel: "Delete", danger: true },
+      ids.length === 1 ? "Delete this meme for good?" : `Delete ${ids.length} memes for good?`,
+      "The library copy and thumbnail are deleted and can't be brought back. A copy on Discord stays there. Originals elsewhere on your disk are not touched.",
+      { confirmLabel: "Delete for good", danger: true },
     );
     if (!ok) return;
     await api.deleteItems(ids);
     store.clearSelection();
-    toast(`Deleted ${ids.length}`, "success");
+    toast(`Deleted ${count(ids)} for good`, "success");
+    await store.refreshAll();
+  },
+  async emptyTrash() {
+    const n = store.info?.stats.trashed ?? store.total;
+    const ok = await confirm(
+      `Empty the trash (${count(Array(n))})?`,
+      "They are deleted for good. Memes left in the trash go by themselves after 30 days anyway.",
+      { confirmLabel: "Empty trash", danger: true },
+    );
+    if (!ok) return;
+    const done = await api.emptyTrash();
+    store.clearSelection();
+    toast(`Deleted ${count(Array(done))} for good`, "success");
     await store.refreshAll();
   },
 };

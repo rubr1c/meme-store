@@ -16,7 +16,8 @@
 
   let { x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void } = $props();
   let el: HTMLDivElement | undefined = $state();
-  let pos = $state({ left: 0, top: 0 });
+  /** Where it fits on screen, once measured; until then it opens at the pointer. */
+  let pos = $state<{ left: number; top: number } | null>(null);
 
   onMount(() => {
     const r = el!.getBoundingClientRect();
@@ -46,7 +47,7 @@
   }
 </script>
 
-<div class="menu" bind:this={el} style:left="{pos.left}px" style:top="{pos.top}px" role="menu">
+<div class="menu" bind:this={el} style:left="{pos?.left ?? x}px" style:top="{pos?.top ?? y}px" role="menu">
   {#each items as item, i (i)}
     {#if item.separator}
       <div class="sep"></div>

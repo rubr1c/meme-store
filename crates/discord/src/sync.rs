@@ -501,7 +501,7 @@ pub fn queue_uploads(lib: &Library) -> Result<usize> {
     let ids: Vec<i64> = {
         let mut stmt = conn.prepare(
             "SELECT i.id FROM items i
-             WHERE i.kind != 'text'
+             WHERE i.kind != 'text' AND i.deleted_at IS NULL
                AND NOT EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = i.id)
                AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'upload' AND j.item_id = i.id)
              ORDER BY i.added_at",

@@ -62,7 +62,7 @@ const READERS: usize = 2;
 
 const SUMMARY_COLS: &str = "i.id, i.kind, i.hash, i.ext, i.width, i.height, i.duration_ms, i.title, i.source_name,
     i.favorite, i.has_thumb, substr(i.text_body, 1, 280),
-    EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = i.id)";
+    EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = i.id), i.size";
 
 impl Library {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
@@ -120,7 +120,7 @@ impl Library {
     pub fn items_missing_files(&self) -> Result<Vec<i64>> {
         let rows: Vec<(i64, String, String)> = {
             let conn = self.read();
-            let mut stmt = conn.prepare("SELECT id, hash, ext FROM items WHERE hash IS NOT NULL")?;
+            let mut stmt = conn.prepare("SELECT id, hash, ext FROM items WHERE hash IS NOT NULL AND deleted_at IS NULL")?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             rows.collect::<Result<_, _>>()?
         };
@@ -178,6 +178,11 @@ impl Library {
             .optional()?;
         let (item_id, created, kind) = match existing {
             Some((id, kind)) => {
+                // Adding a meme that is in the trash takes it out again, as if new.
+                tx.execute(
+                    "UPDATE items SET deleted_at = NULL, added_at = ?2 WHERE id = ?1 AND deleted_at IS NOT NULL",
+                    params![id, now_ms()],
+                )?;
                 // Already organised memes stay where the user put them.
                 if let Some(folder) = opts.folder_id {
                     tx.execute(
@@ -380,6 +385,7 @@ impl Library {
             thumb_path,
             text_preview: r.get(11)?,
             on_discord: r.get(12)?,
+            size: r.get(13)?,
         })
     }
 
@@ -388,7 +394,7 @@ impl Library {
         let (summary, hash, size, note, text_body, created_at, added_at) = conn
             .query_row(
                 &format!(
-                    "SELECT {SUMMARY_COLS}, i.size, i.note, i.text_body, i.created_at, i.added_at
+                    "SELECT {SUMMARY_COLS}, i.note, i.text_body, i.created_at, i.added_at
                      FROM items i WHERE i.id = ?1"
                 ),
                 [id],
@@ -396,7 +402,7 @@ impl Library {
                     Ok((
                         self.summary_from_row(r)?,
                         r.get::<_, Option<String>>(2)?,
-                        r.get::<_, i64>(13)?,
+                        r.get::<_, i64>(13)?, // i.size, the last summary column
                         r.get::<_, String>(14)?,
                         r.get::<_, String>(15)?,
                         r.get::<_, i64>(16)?,
@@ -472,8 +478,9 @@ impl Library {
                     COALESCE(SUM(NOT EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id = items.id)), 0),
                     COALESCE(SUM(NOT EXISTS (SELECT 1 FROM item_folders m WHERE m.item_id = items.id)), 0),
                     COALESCE(SUM(EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = items.id)), 0),
-                    COALESCE(SUM(size), 0)
-             FROM items",
+                    COALESCE(SUM(size), 0),
+                    (SELECT COUNT(*) FROM items WHERE deleted_at IS NOT NULL)
+             FROM items WHERE deleted_at IS NULL",
             [],
             |r| {
                 Ok(LibraryStats {
@@ -487,6 +494,7 @@ impl Library {
                     unfiled: r.get(7)?,
                     on_discord: r.get(8)?,
                     bytes: r.get(9)?,
+                    trashed: r.get(10)?,
                 })
             },
         )?)
@@ -520,7 +528,7 @@ impl Library {
         let tx = conn.transaction()?;
         let now = now_ms();
         {
-            let mut st = tx.prepare_cached("UPDATE items SET last_used_at = ?2 WHERE id = ?1")?;
+            let mut st = tx.prepare_cached("UPDATE items SET last_used_at = ?2, use_count = use_count + 1 WHERE id = ?1")?;
             for id in ids {
                 st.execute(params![id, now])?;
             }
@@ -529,9 +537,11 @@ impl Library {
         Ok(())
     }
 
-    /// The memes used most recently, newest first.
+    /// The memes used before, those used often and lately first (the quick picker's list).
     pub fn recently_used(&self, limit: i64) -> Result<Vec<ItemSummary>> {
-        Ok(self.search(&SearchRequest { query: "is:recent".into(), limit: Some(limit), ..Default::default() })?.items)
+        Ok(self
+            .search(&SearchRequest { query: "is:recent".into(), limit: Some(limit), sort: search::Sort::Frecent, ..Default::default() })?
+            .items)
     }
 
     pub fn set_favorite(&self, ids: &[i64], favorite: bool) -> Result<()> {
@@ -693,6 +703,66 @@ impl Library {
     }
 
     /// Delete items from the library (their stored copies and thumbnails too).
+    /// Move memes to the trash. They keep their folders, tags and Discord copy, so
+    /// restoring brings everything back. Returns how many were moved.
+    pub fn trash_items(&self, ids: &[i64]) -> Result<usize> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        let mut n = 0;
+        {
+            let mut st = tx.prepare_cached("UPDATE items SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL")?;
+            for id in ids {
+                n += st.execute(params![id, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    pub fn is_trashed(&self, id: i64) -> Result<bool> {
+        Ok(self
+            .read()
+            .query_row("SELECT deleted_at IS NOT NULL FROM items WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?
+            .unwrap_or(true))
+    }
+
+    /// Take memes back out of the trash.
+    pub fn restore_items(&self, ids: &[i64]) -> Result<usize> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let mut n = 0;
+        {
+            let mut st = tx.prepare_cached("UPDATE items SET deleted_at = NULL WHERE id = ?1 AND deleted_at IS NOT NULL")?;
+            for id in ids {
+                n += st.execute([id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// Memes in the trash, oldest first; `before` limits it to ones trashed before then.
+    pub fn trashed_ids(&self, before: Option<i64>) -> Result<Vec<i64>> {
+        let conn = self.read();
+        let mut st = conn.prepare(
+            "SELECT id FROM items WHERE deleted_at IS NOT NULL AND deleted_at < ?1 ORDER BY deleted_at",
+        )?;
+        let rows = st.query_map([before.unwrap_or(i64::MAX)], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Delete memes that have been in the trash longer than `days` days, for good.
+    pub fn purge_trash(&self, days: i64) -> Result<usize> {
+        let ids = self.trashed_ids(Some(now_ms() - days * 86_400_000))?;
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        self.delete_items(&ids)
+    }
+
+    /// Delete memes for good: the database rows and the files (Discord copies stay).
     pub fn delete_items(&self, ids: &[i64]) -> Result<usize> {
         let mut removed: Vec<(String, String)> = Vec::new();
         {
@@ -791,7 +861,9 @@ impl Library {
     pub fn list_folders(&self) -> Result<Vec<Folder>> {
         let conn = self.read();
         let mut stmt = conn.prepare(
-            "SELECT f.id, f.parent_id, f.name, (SELECT COUNT(*) FROM item_folders m WHERE m.folder_id = f.id)
+            "SELECT f.id, f.parent_id, f.name,
+                    (SELECT COUNT(*) FROM item_folders m JOIN items i ON i.id = m.item_id
+                      WHERE m.folder_id = f.id AND i.deleted_at IS NULL)
              FROM folders f ORDER BY f.name COLLATE NOCASE",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -870,8 +942,10 @@ impl Library {
     pub fn list_tags(&self) -> Result<Vec<TagCount>> {
         let conn = self.read();
         let mut stmt = conn.prepare(
-            "SELECT t.id, t.name, COUNT(it.item_id) FROM tags t LEFT JOIN item_tags it ON it.tag_id = t.id
-             GROUP BY t.id ORDER BY COUNT(it.item_id) DESC, t.name",
+            "SELECT t.id, t.name, COUNT(i.id) FROM tags t
+               JOIN item_tags it ON it.tag_id = t.id
+               JOIN items i ON i.id = it.item_id AND i.deleted_at IS NULL
+             GROUP BY t.id ORDER BY COUNT(i.id) DESC, t.name",
         )?;
         let rows = stmt.query_map([], |r| Ok(TagCount { id: r.get(0)?, name: r.get(1)?, count: r.get(2)? }))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1216,6 +1290,77 @@ mod tests {
         lib.delete_folder(chan).unwrap();
         assert_eq!(lib.get_item(a).unwrap().folders.iter().map(|f| f.id).collect::<Vec<_>>(), vec![discord]);
         assert_eq!(lib.list_folders().unwrap().iter().find(|f| f.id == discord).unwrap().count, 1);
+    }
+
+    #[test]
+    fn trash_hides_memes_and_restores_them_whole() {
+        let (dir, lib) = lib();
+        let f = lib.create_folder("Cats", None).unwrap();
+        let a = lib.add_text("", "first cat", Some(f), &["cat".into()]).unwrap();
+        let b = lib.add_text("", "second cat", Some(f), &["cat".into()]).unwrap();
+        lib.set_favorite(&[a], true).unwrap();
+        lib.mark_used(&[a]).unwrap();
+
+        assert_eq!(lib.trash_items(&[a]).unwrap(), 1);
+        assert_eq!(lib.trash_items(&[a]).unwrap(), 0, "already in the trash");
+        assert_eq!(q(&lib, ""), vec![b]);
+        assert_eq!(q(&lib, "cat"), vec![b], "text search skips the trash");
+        assert_eq!(q(&lib, "is:fav"), Vec::<i64>::new());
+        assert_eq!(q(&lib, "is:trash"), vec![a]);
+        assert_eq!(q(&lib, "is:trash first"), vec![a], "search inside the trash");
+        assert!(lib.recently_used(10).unwrap().is_empty());
+        let st = lib.stats().unwrap();
+        assert_eq!((st.items, st.trashed, st.favorites), (1, 1, 0));
+        assert_eq!(lib.list_folders().unwrap()[0].count, 1);
+        assert_eq!(lib.list_tags().unwrap()[0].count, 1);
+
+        assert_eq!(lib.restore_items(&[a]).unwrap(), 1);
+        let item = lib.get_item(a).unwrap();
+        assert!(item.summary.favorite);
+        assert_eq!(item.folders.len(), 1);
+        assert_eq!(item.tags.len(), 1);
+        assert_eq!(q(&lib, ""), vec![a, b]);
+
+        // Old trash goes for good; fresh trash stays.
+        lib.trash_items(&[a, b]).unwrap();
+        lib.conn().execute("UPDATE items SET deleted_at = 1 WHERE id = ?1", [a]).unwrap();
+        assert_eq!(lib.purge_trash(30).unwrap(), 1);
+        assert!(lib.get_item(a).is_err());
+        assert_eq!(lib.trashed_ids(None).unwrap(), vec![b]);
+
+        // Adding the same file again takes it out of the trash.
+        let gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+        let p = dir.path().join("x.gif");
+        std::fs::write(&p, gif).unwrap();
+        let g = lib.add_file(&p, &AddOptions::default()).unwrap().item_id;
+        lib.trash_items(&[g]).unwrap();
+        std::fs::write(&p, gif).unwrap();
+        assert_eq!(lib.add_file(&p, &AddOptions::default()).unwrap().item_id, g);
+        assert_eq!(q(&lib, "is:trash"), vec![b]);
+    }
+
+    #[test]
+    fn use_counts_rank_the_picker() {
+        let (_d, lib) = lib();
+        let a = lib.add_text("", "a", None, &[]).unwrap();
+        let b = lib.add_text("", "b", None, &[]).unwrap();
+        lib.mark_used(&[a]).unwrap();
+        lib.mark_used(&[a]).unwrap();
+        lib.mark_used(&[a]).unwrap();
+        lib.mark_used(&[b]).unwrap();
+        let ids = |sort: Sort| -> Vec<i64> {
+            lib.search(&SearchRequest { query: "is:recent".into(), sort, ..Default::default() })
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|i| i.id)
+                .collect()
+        };
+        assert_eq!(ids(Sort::MostUsed), vec![a, b]);
+        assert_eq!(ids(Sort::Frecent), vec![a, b], "used 3 times beats used once just now");
+        // A meme used often long ago falls behind one used once today.
+        lib.conn().execute("UPDATE items SET last_used_at = last_used_at - 60 * 86400000 WHERE id = ?1", [a]).unwrap();
+        assert_eq!(ids(Sort::Frecent), vec![b, a]);
     }
 
     #[test]

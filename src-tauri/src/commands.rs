@@ -86,8 +86,31 @@ pub async fn folder_counts_for(state: State<'_, AppState>, ids: Vec<i64>) -> Cmd
     Ok(state.lib.folder_counts_for(&ids)?)
 }
 
+/// Delete for good (from the trash).
 #[tauri::command]
 pub async fn delete_items(state: State<'_, AppState>, ids: Vec<i64>) -> CmdResult<usize> {
+    Ok(state.lib.delete_items(&ids)?)
+}
+
+/// Move to the trash (restorable for 30 days).
+#[tauri::command]
+pub async fn trash_items(state: State<'_, AppState>, ids: Vec<i64>) -> CmdResult<usize> {
+    Ok(state.lib.trash_items(&ids)?)
+}
+
+#[tauri::command]
+pub async fn restore_items(state: State<'_, AppState>, ids: Vec<i64>) -> CmdResult<usize> {
+    let n = state.lib.restore_items(&ids)?;
+    // A meme trashed before it reached the vault still needs uploading.
+    crate::discord::queue_uploads_if_on(&state.lib);
+    state.jobs_notify.notify_waiters();
+    Ok(n)
+}
+
+/// Delete everything in the trash for good; returns how many.
+#[tauri::command]
+pub async fn empty_trash(state: State<'_, AppState>) -> CmdResult<usize> {
+    let ids = state.lib.trashed_ids(None)?;
     Ok(state.lib.delete_items(&ids)?)
 }
 
@@ -490,4 +513,91 @@ pub async fn open_url(url: String) -> CmdResult<()> {
             .spawn()?;
     }
     Ok(())
+}
+
+// ------------------------------------------------------------------ copy for Discord
+
+const KEY_DISCORD_COPY_MB: &str = "discord_copy_mb";
+const DEFAULT_DISCORD_COPY_MB: u64 = 10;
+
+fn discord_copy_mb(lib: &Library) -> u64 {
+    lib.get_setting(KEY_DISCORD_COPY_MB)
+        .ok()
+        .flatten()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|m| (1..=500).contains(m))
+        .unwrap_or(DEFAULT_DISCORD_COPY_MB)
+}
+
+#[derive(Serialize)]
+pub struct DiscordCopy {
+    /// A smaller copy was made (the original was over the limit).
+    pub shrunk: bool,
+    pub size: u64,
+    pub original: u64,
+    pub limit_mb: u64,
+}
+
+/// Copy a meme so it fits Discord's upload limit (10 MB without Nitro, changeable): the file
+/// itself when it fits, else a shrunk copy (made once, then kept in `cache/discord`).
+#[tauri::command]
+pub async fn copy_for_discord(state: State<'_, AppState>, id: i64) -> CmdResult<DiscordCopy> {
+    let item = state.lib.get_item(id)?;
+    let limit_mb = discord_copy_mb(&state.lib);
+    let limit = limit_mb * 1_048_576;
+    let (path, kind) = state.lib.media_path(id)?.ok_or_else(|| CmdError("this meme's file is missing".into()))?;
+    let original = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    if original <= limit {
+        clipboard::set_files(&[path])?;
+        state.lib.mark_used(&[id])?;
+        return Ok(DiscordCopy { shrunk: false, size: original, original, limit_mb });
+    }
+    let media_kind = match kind {
+        Kind::Video => meme_media::MediaKind::Video,
+        Kind::Gif => meme_media::MediaKind::Gif,
+        Kind::Image => meme_media::MediaKind::Image,
+        Kind::Text => return Err(CmdError("text memes have no file".into())),
+    };
+    let hash = item.hash.clone().unwrap_or_default();
+    let dir = state.lib.storage.root().join("cache").join("discord").join(format!("{}-{limit_mb}mb", &hash[..hash.len().min(16)]));
+    // A copy made before is reused.
+    let cached = std::fs::read_dir(&dir).ok().and_then(|rd| {
+        rd.flatten().map(|e| e.path()).find(|p| p.is_file() && std::fs::metadata(p).map(|m| m.len() <= limit).unwrap_or(false))
+    });
+    let out = match cached {
+        Some(p) => p,
+        None => {
+            let name = if item.summary.title.trim().is_empty() { item.summary.source_name.clone() } else { item.summary.title.clone() };
+            let stem: String = std::path::Path::new(&name)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+                .chars()
+                .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' })
+                .take(60)
+                .collect();
+            let stem = if stem.trim().is_empty() { "meme".to_string() } else { stem.trim().to_string() };
+            let ff = state.ffmpeg.clone();
+            let d = dir.clone();
+            tokio::task::spawn_blocking(move || meme_media::shrink::shrink_to_fit(ff.as_ref(), &path, media_kind, limit, &d, &stem))
+                .await
+                .map_err(|e| CmdError(e.to_string()))??
+        }
+    };
+    let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+    clipboard::set_files(&[out])?;
+    state.lib.mark_used(&[id])?;
+    Ok(DiscordCopy { shrunk: true, size, original, limit_mb })
+}
+
+#[tauri::command]
+pub async fn discord_copy_limit(state: State<'_, AppState>) -> CmdResult<u64> {
+    Ok(discord_copy_mb(&state.lib))
+}
+
+#[tauri::command]
+pub async fn set_discord_copy_limit(state: State<'_, AppState>, mb: u64) -> CmdResult<u64> {
+    let mb = mb.clamp(1, 500);
+    state.lib.set_setting(KEY_DISCORD_COPY_MB, &mb.to_string())?;
+    Ok(mb)
 }

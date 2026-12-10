@@ -144,6 +144,15 @@
       <section>
         <div class="eyebrow">Discord</div>
         <div class="row">
+          <span>Biggest file Discord takes <span class="faint">(10 MB without Nitro)</span></span>
+          <span class="mb">
+            <input type="number" min="1" max="500" value={store.discordMb} aria-label="Discord upload limit in MB"
+              onchange={async (e) => (store.discordMb = await api.setDiscordCopyLimit(Number(e.currentTarget.value) || 10))} />
+            MB
+          </span>
+        </div>
+        <p class="muted small">Bigger memes get <b>Copy for Discord</b> in the right-click menu and the viewer: it makes a smaller copy that fits (the original stays as it is).</p>
+        <div class="row">
           <span class="muted">Server, channels, vault uploads and backups</span>
           <button onclick={() => { store.showSettings = false; store.showDiscord = true; }}><Icon name="discord" size={13} />Discord settings…</button>
         </div>
@@ -212,5 +221,14 @@
   }
   input[type="range"] {
     width: 220px;
+  }
+  .mb {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-2);
+  }
+  .mb input {
+    width: 70px;
   }
 </style>

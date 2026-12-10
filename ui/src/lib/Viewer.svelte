@@ -183,6 +183,9 @@
       {:else}
         <button class="primary" onclick={() => actions.copyFiles([item.id])} title="Copy (Ctrl+C)"><Icon name="copy" />Copy</button>
         <button onclick={() => actions.copyDiscordLinks([item.id])} title="Copy Discord link (L)"><Icon name="link" />Discord link</button>
+        {#if store.tooBigForDiscord(item)}
+          <button onclick={() => actions.copyForDiscord(item.id)} title="Copy a smaller copy that fits Discord's {store.discordMb} MB limit"><Icon name="discord" />Fit for Discord</button>
+        {/if}
         <button onclick={copyPicture} title={item.kind === "video" ? "Copy this frame as a picture (Ctrl+Shift+C)" : "Copy as a picture, for apps that don't take files (Ctrl+Shift+C)"}>
           <Icon name="image" />{item.kind === "video" ? "Copy frame" : "Copy picture"}
         </button>

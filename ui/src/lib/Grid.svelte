@@ -194,6 +194,9 @@
             ...(many
               ? []
               : [{ label: it.kind === "video" ? "Copy picture (a frame)" : "Copy as picture", icon: "image", hint: "Ctrl+Shift+C", action: () => actions.copyImage(it.id) }]),
+            ...(!many && store.tooBigForDiscord(it)
+              ? [{ label: `Copy for Discord (shrink to ${store.discordMb} MB)`, icon: "discord", action: () => actions.copyForDiscord(it.id) }]
+              : []),
           ]),
       { separator: true },
       { label: "Move to folder…", icon: "folder", hint: "M", action: () => actions.openPicker("move", ids) },
@@ -206,9 +209,21 @@
       { label: "Add tags…", icon: "tag", hint: "T", action: () => actions.addTags(ids) },
       { separator: true },
       ...(isText || many ? [] : [{ label: "Show in Explorer", icon: "external", action: () => api.revealItem(it.id) }]),
-      { label: many ? `Delete ${ids.length}` : "Delete", icon: "trash", hint: "Del", danger: true, action: () => actions.remove(ids) },
+      ...(store.view === "trash"
+        ? [
+            { label: many ? `Restore ${ids.length}` : "Restore", icon: "refresh", action: () => actions.restore(ids) },
+            { label: many ? `Delete ${ids.length} for good` : "Delete for good", icon: "trash", hint: "Del", danger: true, action: () => actions.deleteForever(ids) },
+          ]
+        : [{ label: many ? `Move ${ids.length} to trash` : "Move to trash", icon: "trash", hint: "Del", danger: true, action: () => actions.remove(ids) }]),
     ];
-    menu = { x: e.clientX, y: e.clientY, items };
+    // In the trash only copying, restoring and deleting make sense.
+    const shown =
+      store.view === "trash"
+        ? items
+            .filter((m) => m.separator || !["folder", "folder-plus", "x", "star", "tag"].includes(m.icon ?? ""))
+            .filter((m, i, all) => !(m.separator && (i === 0 || all[i - 1].separator)))
+        : items;
+    menu = { x: e.clientX, y: e.clientY, items: shown };
   }
 
   function thumbFor(it: ItemSummary, hovering: boolean): string | undefined {
@@ -261,6 +276,9 @@
         {#if store.folderId != null && !store.effectiveQuery}
           <div class="big">This folder is empty</div>
           <p class="muted">Drag memes onto it in the sidebar, or right-click memes → Move to folder / Add to folders.</p>
+        {:else if store.view === "trash" && !store.query.trim()}
+          <div class="big">The trash is empty</div>
+          <p class="muted">Deleted memes wait here for 30 days, so you can restore them.</p>
         {:else}
           <div class="big">No memes match</div>
           <p class="muted">Try fewer words, or remove a filter.</p>
