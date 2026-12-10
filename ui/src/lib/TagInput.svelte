@@ -8,7 +8,27 @@
     tags,
     onAdd,
     onRemove,
-  }: { id: string; tags: ItemTag[]; onAdd: (names: string[]) => void; onRemove: (name: string) => void } = $props();
+    showChips = true,
+    autofocus = false,
+    placeholder,
+    onEmptyEnter,
+  }: {
+    id: string;
+    tags: ItemTag[];
+    onAdd: (names: string[]) => void;
+    onRemove: (name: string) => void;
+    /** Show the tags as chips inside the box (off when the caller shows them itself). */
+    showChips?: boolean;
+    autofocus?: boolean;
+    placeholder?: string;
+    /** Enter with nothing typed (e.g. "done" in the tag editor). */
+    onEmptyEnter?: () => void;
+  } = $props();
+
+  let inputEl: HTMLInputElement | undefined = $state();
+  $effect(() => {
+    if (autofocus) inputEl?.focus();
+  });
 
   let value = $state("");
   let active = $state(0);
@@ -30,7 +50,10 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (e.key === "Enter" || e.key === ",") {
+    if (e.key === "Enter" && !value.trim() && onEmptyEnter) {
+      e.preventDefault();
+      onEmptyEnter();
+    } else if (e.key === "Enter" || e.key === ",") {
       e.preventDefault();
       if (suggestions.length && active > 0) commit(suggestions[active - 1].name);
       else commit();
@@ -43,7 +66,7 @@
     } else if (e.key === "Tab" && suggestions.length) {
       e.preventDefault();
       commit(suggestions[Math.max(0, active - 1)].name);
-    } else if (e.key === "Backspace" && !value && tags.length) {
+    } else if (e.key === "Backspace" && !value && tags.length && showChips) {
       const last = tags[tags.length - 1];
       onRemove(last.name);
     }
@@ -51,7 +74,7 @@
 </script>
 
 <div class="box" class:focused>
-  {#each tags as t (t.name)}
+  {#each showChips ? tags : [] as t (t.name)}
     <span class="chip">
       <button class="name" onclick={() => store.setQuery(t.name.includes(" ") ? `tag:"${t.name}"` : `tag:${t.name}`)}>{t.name}</button>
       <button class="x" title="Remove" onclick={() => onRemove(t.name)}><Icon name="x" size={11} /></button>
@@ -60,8 +83,9 @@
   <div class="inputwrap">
     <input
       {id}
+      bind:this={inputEl}
       type="text"
-      placeholder={tags.length ? "Add…" : "Add tags (Enter or comma)"}
+      placeholder={placeholder ?? (tags.length && showChips ? "Add…" : "Add tags (Enter or comma)")}
       bind:value
       onkeydown={onKey}
       onfocus={() => (focused = true)}

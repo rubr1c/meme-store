@@ -346,7 +346,7 @@ pub async fn discord_restore_backup(app: AppHandle, state: State<'_, AppState>, 
     let client = require_client(&state)?;
     let n = backup::restore(&state.lib, &client, &message_id).await?;
     state.jobs_notify.notify_waiters();
-    let _ = app.emit("library-changed", ());
+    let _ = app.emit("library-changed", serde_json::json!({ "reset": true }));
     Ok(n)
 }
 

@@ -23,6 +23,9 @@ let pickerHotkey = "Ctrl+Shift+Space";
 let pickerAutopaste = true;
 const usedAt = new Map<number, number>([[4, 2], [2, 1]]);
 let notDuplicates: string[] = [];
+let watches: { path: string; folder_id: number | null; since: number }[] = [{ path: "C:\\Users\\me\\Downloads", folder_id: 1, since: Date.now() }];
+/** Mock "close matches": `C0DE` stands for the OCR-misread `code`. */
+const fold = (s: string) => s.toLowerCase().replace(/0/g, "o").replace(/[1l|]/g, "i");
 let items: Item[] = [
   mk(1, "image", "code-compiles.png", 1, ["programming"], "WHEN THE CODE\nCOMPILES FIRST TRY", ["code", "compiles", "first", "try"]),
   mk(2, "image", "monday.png", 1, [], "ME ON MONDAY\nMORNING", ["monday", "morning"]),
@@ -107,7 +110,16 @@ mockIPC(
           const ok = descendants(r.folder_id);
           list = list.filter((i) => i.folders.some((f) => ok.includes(f)));
         }
-        return { items: list.slice(r.offset, r.offset + r.limit), total: list.length };
+        let fuzzy = false;
+        if (!list.length && r.query.trim()) {
+          const words = r.query.split(/\s+/).filter((w: string) => w.length >= 4 && !w.includes(":"));
+          if (words.length) {
+            list = items.filter((i) => words.every((w: string) => fold([i.title, i.source_name, i.text_body, i.ocr_text ?? ""].join(" ")).includes(fold(w).slice(0, -1))));
+            fuzzy = list.length > 0;
+          }
+        }
+        if (r.sort === "random") list = [...list].sort((a, b) => ((a.id * 7919 + (r.seed ?? 0)) % 101) - ((b.id * 7919 + (r.seed ?? 0)) % 101));
+        return { items: list.slice(r.offset, r.offset + r.limit), total: list.length, fuzzy };
       }
       case "get_item": {
         const it = items.find((i) => i.id === args.id)!;
@@ -268,6 +280,25 @@ mockIPC(
       }
       case "paste_import":
         return { kind: "links", count: 1 };
+      case "tags_for": {
+        const m = new Map<string, number>();
+        for (const it of items) if (args.ids.includes(it.id)) for (const t of it.tags) m.set(t.name, (m.get(t.name) ?? 0) + 1);
+        return [...m].sort((a, b) => b[1] - a[1]);
+      }
+      case "copy_video_frame":
+      case "copy_image":
+      case "open_library_folder":
+        return null;
+      case "app_version":
+        return "0.1.13 (mock)";
+      case "watch_list":
+        return watches;
+      case "watch_add":
+        watches = [...watches.filter((w) => w.path !== args.path), { path: args.path, folder_id: args.folderId, since: Date.now() }];
+        return watches;
+      case "watch_remove":
+        watches = watches.filter((w) => w.path !== args.path);
+        return watches;
       case "import_status":
         return { running: false, total: 0, done: 0, added: 0, duplicates: 0, skipped: 0, current: "", errors: [] };
       default:

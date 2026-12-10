@@ -19,16 +19,27 @@
   import DiscordPanel from "./lib/DiscordPanel.svelte";
   import FolderPicker from "./lib/FolderPicker.svelte";
   import LocationBar from "./lib/LocationBar.svelte";
+  import TagDialog from "./lib/TagDialog.svelte";
+  import SettingsDialog from "./lib/SettingsDialog.svelte";
+  import ShortcutsDialog from "./lib/ShortcutsDialog.svelte";
 
   let dropping = $state(false);
   let textDialogOpen = $state(false);
   let textDialogBody = $state("");
 
-  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   let uploadTimer: ReturnType<typeof setTimeout> | undefined;
+  // Background changes (imports, downloads) come in bursts: look at most every 1.5 s, and once
+  // more after the burst, so the grid neither flickers nor waits for the import to finish.
+  let bgTimer: ReturnType<typeof setTimeout> | undefined;
+  let bgLast = 0;
   function scheduleRefresh(ms = 400) {
-    clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(() => store.refreshAll(), ms);
+    if (bgTimer) return;
+    const wait = Math.max(ms, bgLast + 1500 - Date.now());
+    bgTimer = setTimeout(() => {
+      bgTimer = undefined;
+      bgLast = Date.now();
+      store.backgroundRefresh();
+    }, wait);
   }
 
   async function importPaths(paths: string[]) {
@@ -115,7 +126,15 @@
           scheduleRefresh(50);
         }
       }),
-      listen("library-changed", () => scheduleRefresh()),
+      listen<{ reset?: boolean } | null>("library-changed", (e) => {
+        // A restored backup replaces everything: reload at once.
+        if (e.payload?.reset) store.refreshAll();
+        else scheduleRefresh();
+      }),
+      listen<{ added: number; folder: string }>("watch-imported", (e) => {
+        const { added, folder } = e.payload;
+        toast(`${added === 1 ? "1 new meme" : `${added} new memes`} from ${folder}`, "success", 4000);
+      }),
       listen<{ id: number; name: string; sent: number; total: number; active: boolean }>("upload-progress", (e) => {
         const p = e.payload;
         clearTimeout(uploadTimer);
@@ -146,8 +165,8 @@
         if (store.discord) store.discord.sync = e.payload;
         if (!e.payload.running) store.refreshDiscord();
       }),
-      listen<{ id: number; thumb_path: string | null }>("item-updated", (e) => {
-        store.patchItem(e.payload.id, { thumb_path: e.payload.thumb_path });
+      listen<{ id: number; summary: import("./lib/api").ItemSummary | null }>("item-updated", (e) => {
+        if (e.payload.summary) store.patchItem(e.payload.id, e.payload.summary);
         if (e.payload.id === store.focusId) store.detailVersion++;
       }),
       getCurrentWebview().onDragDropEvent((e) => {
@@ -191,7 +210,18 @@
       if (e.key === "Escape") (e.target as HTMLElement).blur();
       return;
     }
-    if (store.viewerId != null || store.picker || store.duplicatesOpen) return; // they handle their own keys
+    // Dialogs handle their own keys.
+    if (store.viewerId != null || store.picker || store.duplicatesOpen || store.tagIds || store.showSettings || store.showShortcuts) return;
+    if (e.key === "?" || (e.key === "/" && e.shiftKey)) {
+      e.preventDefault();
+      store.showShortcuts = true;
+      return;
+    }
+    if (ctrl && e.key === ",") {
+      e.preventDefault();
+      store.showSettings = true;
+      return;
+    }
 
     const ids = store.targetIds();
     const first = ids[0];
@@ -290,6 +320,15 @@
 {/if}
 {#if store.picker}
   <FolderPicker />
+{/if}
+{#if store.tagIds}
+  <TagDialog />
+{/if}
+{#if store.showSettings}
+  <SettingsDialog />
+{/if}
+{#if store.showShortcuts}
+  <ShortcutsDialog />
 {/if}
 <Dialog />
 <Toasts />

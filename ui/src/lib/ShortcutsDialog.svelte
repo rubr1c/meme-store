@@ -1,0 +1,108 @@
+<script lang="ts">
+  import Icon from "./Icon.svelte";
+  import { store } from "./store.svelte";
+
+  const groups: { title: string; keys: [string, string][] }[] = [
+    {
+      title: "Library",
+      keys: [
+        ["Ctrl+C", "Copy (paste in Discord to attach it)"],
+        ["Ctrl+Shift+C", "Copy as a picture (for apps that don't take files)"],
+        ["L", "Copy Discord link"],
+        ["Ctrl+V", "Paste in files, a link or a picture"],
+        ["T", "Tags"],
+        ["F", "Favorite"],
+        ["M", "Move to a folder"],
+        ["A", "Add to more folders"],
+        ["Del", "Delete"],
+        ["Enter", "Open the viewer"],
+        ["Ctrl+A", "Select all"],
+        ["Ctrl+click", "Pick several memes"],
+        ["Shift+click", "Everything in between"],
+        ["Ctrl+arrows, Ctrl+Space", "Move without selecting, then tick"],
+        ["/ or Ctrl+F", "Search"],
+        ["Ctrl+,", "Settings"],
+        ["?", "This list"],
+        ["Esc", "Clear the selection"],
+      ],
+    },
+    {
+      title: "Viewer",
+      keys: [
+        ["← →", "Previous / next"],
+        ["Wheel, + −", "Zoom (0 fits it again)"],
+        ["Double-click", "Actual size / fit"],
+        ["Space", "Play / pause a video"],
+        [",", "One frame back (pauses)"],
+        [".", "One frame forward"],
+        ["[ ]", "Slower / faster"],
+        ["I", "Text, tags and folders"],
+        ["Esc", "Close"],
+      ],
+    },
+    {
+      title: "Quick picker (Ctrl+Shift+Space from any app)",
+      keys: [
+        ["Enter", "Paste the Discord link"],
+        ["Shift+Enter", "Paste the file"],
+        ["Arrows", "Move"],
+        ["Esc", "Clear, then close"],
+      ],
+    },
+  ];
+</script>
+
+<svelte:window onkeydown={(e) => (e.key === "Escape" || e.key === "?") && (e.preventDefault(), (store.showShortcuts = false))} />
+
+<div class="modal-backdrop" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && (store.showShortcuts = false)}>
+  <div class="modal wide" role="dialog" aria-label="Keyboard shortcuts">
+    <div class="modal-head">
+      <h3>Keyboard shortcuts</h3>
+      <button class="ghost icon" onclick={() => (store.showShortcuts = false)} title="Close (Esc)" aria-label="Close"><Icon name="x" /></button>
+    </div>
+    <div class="modal-body cols">
+      {#each groups as g (g.title)}
+        <section>
+          <div class="eyebrow">{g.title}</div>
+          <dl>
+            {#each g.keys as [k, what] (k + what)}
+              <dt>{#each k.length > 1 ? k.split(", ") : [k] as part, i (part)}{#if i}<span class="faint"> , </span>{/if}<kbd>{part}</kbd>{/each}</dt>
+              <dd>{what}</dd>
+            {/each}
+          </dl>
+        </section>
+      {/each}
+    </div>
+  </div>
+</div>
+
+<style>
+  .wide {
+    width: 860px;
+  }
+  .cols {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 8px 28px;
+  }
+  section:first-child {
+    grid-row: span 2;
+  }
+  .eyebrow {
+    margin: 6px 0 10px;
+  }
+  dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 7px 14px;
+    margin: 0 0 14px;
+    align-items: baseline;
+  }
+  dt {
+    white-space: nowrap;
+  }
+  dd {
+    margin: 0;
+    color: var(--text-2);
+  }
+</style>

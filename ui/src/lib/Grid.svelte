@@ -17,13 +17,80 @@
   let scrollTop = $state(0);
   let hoverId = $state<number | null>(null);
 
+  type Box = { x: number; y: number; w: number; h: number };
+  type Row = { y: number; h: number; start: number; end: number };
+
+  // Squares: a fixed grid. Rows: each meme keeps its shape, rows fill the width (row height
+  // around the tile size), like a photo album.
   let cols = $derived(Math.max(1, Math.floor((width - PAD * 2 + GAP) / (store.tileSize + GAP))));
   let tile = $derived((width - PAD * 2 - GAP * (cols - 1)) / cols);
   let rowH = $derived(tile + GAP);
-  let rows = $derived(Math.ceil(store.items.length / cols));
-  let firstRow = $derived(Math.max(0, Math.floor((scrollTop - PAD) / rowH) - 2));
-  let lastRow = $derived(Math.min(rows, Math.ceil((scrollTop + height) / rowH) + 2));
-  let visible = $derived(store.items.slice(firstRow * cols, lastRow * cols).map((it, i) => ({ it, idx: firstRow * cols + i })));
+
+  /** Width / height, kept within limits so very long screenshots stay usable. */
+  function aspect(it: ItemSummary): number {
+    if (!it.width || !it.height) return 1;
+    return Math.min(3, Math.max(0.42, it.width / it.height));
+  }
+
+  let flow = $derived.by(() => {
+    if (store.layout !== "rows") return null;
+    const avail = Math.max(100, width - PAD * 2);
+    const target = store.tileSize;
+    const boxes: Box[] = new Array(store.items.length);
+    const rows: Row[] = [];
+    let y = PAD;
+    let start = 0;
+    let sum = 0;
+    const place = (end: number, h: number) => {
+      let x = PAD;
+      for (let i = start; i < end; i++) {
+        const w = aspect(store.items[i]) * h;
+        boxes[i] = { x, y, w, h };
+        x += w + GAP;
+      }
+      rows.push({ y, h, start, end });
+      y += h + GAP;
+      start = end;
+      sum = 0;
+    };
+    for (let i = 0; i < store.items.length; i++) {
+      sum += aspect(store.items[i]);
+      const n = i - start + 1;
+      if (sum * target + GAP * (n - 1) >= avail) place(i + 1, (avail - GAP * (n - 1)) / sum);
+    }
+    if (start < store.items.length) place(store.items.length, target);
+    return { boxes, rows, height: y - GAP + PAD };
+  });
+
+  function box(idx: number): Box {
+    if (flow) return flow.boxes[idx];
+    return { x: PAD + (idx % cols) * (tile + GAP), y: PAD + Math.floor(idx / cols) * rowH, w: tile, h: tile };
+  }
+
+  let canvasHeight = $derived(flow ? flow.height : Math.ceil(store.items.length / cols) * rowH + PAD * 2);
+
+  /** First and last+1 item index on screen (plus a margin). */
+  let range = $derived.by(() => {
+    const top = scrollTop - 400;
+    const bottom = scrollTop + height + 400;
+    if (flow) {
+      const rows = flow.rows;
+      let lo = 0;
+      let hi = rows.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (rows[mid].y + rows[mid].h < top) lo = mid + 1;
+        else hi = mid;
+      }
+      let last = lo;
+      while (last < rows.length && rows[last].y <= bottom) last++;
+      return { first: rows[lo]?.start ?? 0, end: rows[last - 1]?.end ?? 0 };
+    }
+    const firstRow = Math.max(0, Math.floor((top - PAD) / rowH));
+    const lastRow = Math.ceil((bottom - PAD) / rowH);
+    return { first: firstRow * cols, end: Math.min(store.items.length, lastRow * cols) };
+  });
+  let visible = $derived(store.items.slice(range.first, range.end).map((it, i) => ({ it, idx: range.first + i })));
 
   // Back to top when the result set changes (new search).
   let lastQueryKey = "";
@@ -35,28 +102,52 @@
     }
   });
 
-  // Infinite scroll.
   $effect(() => {
-    if (lastRow >= rows - 3 && store.items.length < store.total) store.loadMore();
+    store.scrollToTop = () => scroller?.scrollTo({ top: 0 });
+    return () => (store.scrollToTop = null);
+  });
+
+  // Infinite scroll: load more when the end of what's loaded comes near.
+  $effect(() => {
+    if (scrollTop + height * 2.5 >= canvasHeight && store.items.length < store.total) store.loadMore();
   });
 
   // Keep the focused tile in view when moving with the keyboard.
   function ensureVisible(idx: number) {
     if (!scroller) return;
-    const top = PAD + Math.floor(idx / cols) * rowH;
-    if (top < scroller.scrollTop) scroller.scrollTop = top - GAP;
-    else if (top + tile > scroller.scrollTop + height) scroller.scrollTop = top + tile - height + GAP;
+    const b = box(idx);
+    if (!b) return;
+    if (b.y < scroller.scrollTop) scroller.scrollTop = b.y - GAP;
+    else if (b.y + b.h > scroller.scrollTop + height) scroller.scrollTop = b.y + b.h - height + GAP;
+  }
+
+  /** The tile above or below: in rows, the one closest to straight up/down. */
+  function vertical(cur: number, dir: 1 | -1): number {
+    if (!flow) return cur + dir * cols;
+    const rows = flow.rows;
+    const r = rows.findIndex((row) => cur >= row.start && cur < row.end);
+    const target = rows[r + dir];
+    if (!target) return cur;
+    const b = flow.boxes[cur];
+    const mid = b.x + b.w / 2;
+    let best = target.start;
+    for (let i = target.start; i < target.end; i++) {
+      const c = flow.boxes[i];
+      if (Math.abs(c.x + c.w / 2 - mid) < Math.abs(flow.boxes[best].x + flow.boxes[best].w / 2 - mid)) best = i;
+    }
+    return best;
   }
 
   function onKey(e: KeyboardEvent) {
     const t = e.target as HTMLElement;
     if (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || store.viewerId != null) return;
-    const moves: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -cols, ArrowDown: cols };
-    const d = moves[e.key];
-    if (d == null || !store.items.length) return;
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key) || !store.items.length) return;
     e.preventDefault();
     const cur = store.focusId == null ? -1 : store.indexOf(store.focusId);
-    const next = Math.min(store.items.length - 1, Math.max(0, cur < 0 ? 0 : cur + d));
+    let to = cur + (e.key === "ArrowLeft" ? -1 : 1);
+    if (e.key === "ArrowUp") to = vertical(cur, -1);
+    if (e.key === "ArrowDown") to = vertical(cur, 1);
+    const next = Math.min(store.items.length - 1, Math.max(0, cur < 0 ? 0 : to));
     const id = store.items[next].id;
     const ctrl = e.ctrlKey || e.metaKey;
     // Ctrl+arrows (or arrows in select mode) only move the focus; Ctrl+Space / Space then ticks it.
@@ -100,6 +191,9 @@
         : [
             { label: many ? `Copy ${ids.length}` : "Copy", icon: "copy", hint: "Ctrl+C", action: () => actions.copyFiles(ids) },
             { label: many ? "Copy Discord links" : "Copy Discord link", icon: "link", hint: "L", action: () => actions.copyDiscordLinks(ids) },
+            ...(many
+              ? []
+              : [{ label: it.kind === "video" ? "Copy picture (a frame)" : "Copy as picture", icon: "image", hint: "Ctrl+Shift+C", action: () => actions.copyImage(it.id) }]),
           ]),
       { separator: true },
       { label: "Move to folder…", icon: "folder", hint: "M", action: () => actions.openPicker("move", ids) },
@@ -142,7 +236,11 @@
   bind:this={scroller}
   bind:clientWidth={width}
   bind:clientHeight={height}
-  onscroll={() => (scrollTop = scroller!.scrollTop)}
+  onscroll={() => {
+    scrollTop = scroller!.scrollTop;
+    const away = scrollTop > 80;
+    if (away !== store.scrolled) store.scrolled = away;
+  }}
   onclick={(e) => {
     // In select mode a stray click between tiles must not wipe the pick; Done / Esc end it.
     if (e.target === e.currentTarget && !store.picking) store.clearSelection();
@@ -171,10 +269,9 @@
     </div>
   {/if}
 
-  <div class="canvas" class:picking={store.picking} style:height="{rows * rowH + PAD * 2}px">
+  <div class="canvas" class:picking={store.picking} class:rows={store.layout === "rows"} style:height="{canvasHeight}px">
     {#each visible as { it, idx } (it.id)}
-      {@const x = PAD + (idx % cols) * (tile + GAP)}
-      {@const y = PAD + Math.floor(idx / cols) * rowH}
+      {@const b = box(idx)}
       {@const hovering = hoverId === it.id}
       {@const src = thumbFor(it, hovering)}
       <div
@@ -182,9 +279,9 @@
         class:selected={store.selected.has(it.id)}
         class:focused={store.focusId === it.id}
         class:dragging={dragState.active && dragState.kind === "items" && dragState.ids.includes(it.id)}
-        style:transform="translate({x}px, {y}px)"
-        style:width="{tile}px"
-        style:height="{tile}px"
+        style:transform="translate({b.x}px, {b.y}px)"
+        style:width="{b.w}px"
+        style:height="{b.h}px"
         onclick={(e) => onClick(e, it)}
         ondblclick={() => (store.viewerId = it.id)}
         oncontextmenu={(e) => onContext(e, it)}
@@ -240,6 +337,13 @@
   </div>
 </div>
 
+{#if store.pendingNew || store.pendingChange}
+  <button class="pending primary" onclick={() => store.showPending()}>
+    <Icon name="chevron" size={13} />
+    {store.pendingNew ? (store.pendingNew === 1 ? "1 new meme" : `${store.pendingNew} new memes`) : "Show the latest"}
+  </button>
+{/if}
+
 {#if dragState.active}
   <div class="drag-ghost" class:idle={dragState.overFolder == null} style:left="{dragState.x + 14}px" style:top="{dragState.y + 10}px">
     {dragLabel()}
@@ -293,6 +397,23 @@
     object-fit: contain;
     display: block;
     transition: transform 0.3s var(--ease), filter 0.2s var(--ease), opacity 0.15s;
+  }
+  .rows .tile img,
+  .rows .tile video {
+    object-fit: cover;
+  }
+  .pending {
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 20;
+    border-radius: 999px;
+    padding: 6px 14px;
+    box-shadow: 0 8px 24px rgba(8, 9, 10, 0.5);
+  }
+  .pending :global(svg) {
+    transform: rotate(-90deg);
   }
   .tile:hover img {
     transform: scale(1.025);

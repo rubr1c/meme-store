@@ -93,8 +93,9 @@ impl Library {
         if let Some(p) = dest.parent() {
             std::fs::create_dir_all(p)?;
         }
-        // Read-only, so writes go on while the copy is made.
-        self.read().execute("VACUUM INTO ?1", [dest.to_string_lossy()])?;
+        // VACUUM INTO needs a writable connection (it can't run on the read-only ones).
+        // The library is a few MB, so this holds the writer for milliseconds.
+        self.conn().execute("VACUUM INTO ?1", [dest.to_string_lossy()])?;
         Ok(())
     }
 
@@ -110,6 +111,8 @@ impl Library {
             backup.run_to_completion(2000, std::time::Duration::ZERO, None)?;
         }
         jobs::reset_running(&conn)?;
+        drop(conn);
+        *self.dup_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(())
     }
 

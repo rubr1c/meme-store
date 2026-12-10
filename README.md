@@ -27,7 +27,11 @@ The library lives in `%APPDATA%\com.memestore.desktop\library` (shared by dev an
 - **Tidy up**: *No tags* and *No folder* list memes still to sort (select all, then `M`/`A`/tag them). *Duplicates* shows memes that look like the same picture with the same text (reposts, re-saves, resized copies), one group at a time: *Keep this* keeps that copy and deletes the others, after moving their folders, tags and Discord copy over; *Not duplicates* stops showing that group. Keys: `1`–`9` keep, `S` skip, `Esc` close.
 - **Links and paste**: *Link* (top bar) downloads memes from links: X / Twitter posts (every picture and video in the post, or just one with `…/video/2`), direct picture and video links, pages that preview one, and video sites such as YouTube, Instagram, TikTok or Reddit through [yt-dlp](https://github.com/yt-dlp/yt-dlp). The app keeps its own copy of yt-dlp in `%APPDATA%\com.memestore.desktop\tools` (copied from an installed one, or downloaded from yt-dlp's GitHub releases) and updates it once a day, since video sites change often. `Ctrl+V` in the app imports whatever you copied: files from Explorer, a link, or a picture; other text opens *New text*. Downloads run in the background, retry when the connection drops, keep the post text in the note (searchable), and upload to the vault like any new meme.
 - **Search**: type words that appear anywhere: in the meme's text, tags, title or filename. Filters:
-  `tag:cat` `tag:react*` `folder:gaming` (includes subfolders) `folder:none` `type:image|gif|video|text` `is:fav` `is:untagged` `is:local` `is:synced` `has:ocr`. Put `-` in front of any word or filter to exclude it, and use `"quotes"` for phrases. Save a search as a *smart folder* with the bookmark icon.
+  `tag:cat` `tag:react*` `folder:gaming` (includes subfolders) `folder:none` `type:image|gif|video|text` `is:fav` `is:untagged` `is:local` `is:synced` `has:ocr`. Put `-` in front of any word or filter to exclude it, and use `"quotes"` for phrases. Save a search as a *smart folder* with the bookmark icon. The box suggests filters, tag and folder names as you type (`Tab` completes) and lists your recent searches. When nothing matches exactly, it shows close matches (a letter or two off, which forgives the usual mistakes in text read from pictures) and says so above the grid. While a sidebar view such as *Images* is open, a chip in the box shows that the search is limited to it.
+- **Layout**: the button next to the sort menu switches between squares and *rows*, where every meme keeps its shape. *Random* order stays the same while you scroll; the shuffle button next to it reshuffles. When new memes arrive while you are scrolled down or have memes selected, the grid stays put and a *new memes* button appears at the top instead.
+- **Viewer** (`Enter`): wheel or `+`/`-` zooms, drag to move around, double-click for actual size, `0` fits again. Videos: `Space` play/pause, `,` and `.` step one frame, `[` and `]` change the speed, *Copy frame* copies the current frame as a picture. `I` shows the text found in the meme, its tags and folders. Next/previous keeps going past the memes loaded so far.
+- **Settings** (gear icon or `Ctrl+,`): quick picker shortcut, layout, watch folders, the library folder and the version. `?` lists every key.
+- **Watch folders** (Settings): pick folders such as Downloads or a screenshot folder; memes saved there later are added by themselves (into a library folder you choose) and uploaded to the vault like any new meme. Files already there when you start watching are left alone, and half-downloaded files are skipped until they are finished.
 - **Keys**:
 
   | Key | Action |
@@ -35,7 +39,7 @@ The library lives in `%APPDATA%\com.memestore.desktop\library` (shared by dev an
   | `Ctrl+C` | Copy (paste into Discord to attach it, GIFs and videos included) |
   | `Ctrl+V` | Paste in: copied files, a link (X post, video, picture) or a copied picture |
   | `L` | Copy Discord link |
-  | `T` | Add tags |
+  | `T` | Tags: add or remove for every picked meme at once, with your tags one click away |
   | `F` | Favorite |
   | `M` | Move to a folder |
   | `A` | Add to more folders (no second copy of the file) |
@@ -45,6 +49,9 @@ The library lives in `%APPDATA%\com.memestore.desktop\library` (shared by dev an
   | `Enter` | Open viewer |
   | `Del` | Delete |
   | `/` | Search |
+  | `Ctrl+Shift+C` | Copy as a picture (for apps that don't take files; also in the right-click menu) |
+  | `Ctrl+,` | Settings |
+  | `?` | All keys |
 
 - **Text in images (OCR)**: every new image and video is scanned in the background, and the normal search box finds memes by that text. Tags are only the ones you add yourself. You can fix the text by hand in the detail panel.
 - **Folders**: a meme can be in any number of folders while its file is stored once. Press `M` (or right-click → *Move to folder…*) to move, `A` to add to more folders; type to find a folder or create one. Or drag memes onto a sidebar folder: drop to move, hold `Ctrl` to add. Folders can be dragged into other folders, or onto the *Folders* heading to go to the top level. Every folder change can be undone from the message at the bottom. Moving, renaming or deleting folders never affects Discord links.

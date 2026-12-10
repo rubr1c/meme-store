@@ -31,6 +31,9 @@
       <span class="crumb last">{viewName}</span>
     {/if}
     <span class="faint count">{store.total.toLocaleString()}</span>
+    {#if store.fuzzy}
+      <span class="fuzzy" title="Nothing matched exactly, so these are memes whose text matches give or take a letter (text read from pictures often has small mistakes)">No exact matches · close ones</span>
+    {/if}
   </div>
   {#if store.picking && n === 0}
     <div class="sel">
@@ -58,6 +61,11 @@
 </div>
 
 <style>
+  .fuzzy {
+    font-size: 12px;
+    color: var(--warn);
+    margin-left: 8px;
+  }
   .bar {
     display: flex;
     align-items: center;
