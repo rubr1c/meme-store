@@ -622,6 +622,8 @@ pub async fn edit_video(
     id: i64,
     keep: Vec<(i64, i64)>,
     mute: bool,
+    crop: Option<[u32; 4]>,
+    speed: Option<f64>,
     replace: bool,
 ) -> CmdResult<EditResult> {
     use tauri::Emitter;
@@ -636,7 +638,13 @@ pub async fn edit_video(
     let out = tmp.clone();
     let rendered = tokio::task::spawn_blocking(move || {
         let mut last = -1.0f32;
-        meme_media::edit::cut_video(&ff, &path, &keep, mute, &out, |p| {
+        let edit = meme_media::edit::Edit {
+            keep,
+            mute,
+            crop: crop.map(|[x, y, w, h]| meme_media::edit::Crop { x, y, w, h }),
+            speed: speed.unwrap_or(1.0),
+        };
+        meme_media::edit::cut_video(&ff, &path, &edit, &out, |p| {
             if p - last >= 0.02 || p >= 1.0 {
                 last = p;
                 let _ = emit.emit("edit-progress", serde_json::json!({ "id": id, "progress": p }));
@@ -667,11 +675,11 @@ pub async fn video_strip(state: State<'_, AppState>, id: i64) -> CmdResult<Optio
     let Some(ff) = state.ffmpeg.clone() else { return Ok(None) };
     let Some(info) = state.lib.media_info(id)? else { return Ok(None) };
     let (Some(hash), Some((path, Kind::Video))) = (info.hash.clone(), state.lib.media_path(id)?) else { return Ok(None) };
-    let dst = state.lib.storage.root().join("cache").join("strips").join(format!("{}.jpg", &hash[..hash.len().min(16)]));
+    let dst = state.lib.storage.root().join("cache").join("strips").join(format!("{}-24.jpg", &hash[..hash.len().min(16)]));
     if !dst.is_file() {
         let Some(duration) = info.duration_ms.filter(|d| *d > 0) else { return Ok(None) };
         let out = dst.clone();
-        tokio::task::spawn_blocking(move || meme_media::edit::filmstrip(&ff, &path, duration, 16, 96, 54, &out))
+        tokio::task::spawn_blocking(move || meme_media::edit::filmstrip(&ff, &path, duration, 24, 96, 54, &out))
             .await
             .map_err(|e| CmdError(e.to_string()))??;
     }

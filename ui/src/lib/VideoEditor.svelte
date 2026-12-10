@@ -1,40 +1,83 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import Icon from "./Icon.svelte";
   import { store, toast, confirm } from "./store.svelte";
   import { api, fileSrc, displayName, type ItemDetail } from "./api";
 
-  // Trim and cut a video. The timeline is split into parts; each part is kept or cut out.
-  // Nothing is written until Save: ffmpeg then renders only the kept parts (see edit.rs).
+  // A small clip editor in the style of Medal / CapCut. The video is a clip on the timeline:
+  // drag its ends to trim, split it at the playhead (S) and delete clips (Del); the rest closes
+  // up. Crop with the handles on the picture; speed and sound in the side panel. Nothing is
+  // written until Save: ffmpeg then renders the clips (see crates/media/src/edit.rs).
   let { id }: { id: number } = $props();
 
-  type Part = { a: number; b: number; off: boolean };
+  type Clip = { a: number; b: number };
+  type Box = { x: number; y: number; w: number; h: number };
   const FRAME = 1 / 30;
-  /** Parts thinner than this (seconds) are dropped after a drag. */
-  const MIN = 0.05;
+  const MIN = 0.1;
+  const SNAP_PX = 8;
+  const FULL: Box = { x: 0, y: 0, w: 1, h: 1 };
+  const RATIOS: { label: string; r: number | "orig" | null }[] = [
+    { label: "Free", r: null },
+    { label: "Original", r: "orig" },
+    { label: "Square", r: 1 },
+    { label: "9:16", r: 9 / 16 },
+    { label: "16:9", r: 16 / 9 },
+    { label: "4:5", r: 4 / 5 },
+  ];
+  const SPEEDS = [0.5, 1, 1.5, 2];
 
   let item = $state<ItemDetail | null>(null);
   let video = $state<HTMLVideoElement>();
-  let track = $state<HTMLDivElement>();
+  let stage = $state<HTMLDivElement>();
+  let frame = $state<HTMLDivElement>();
+  let scroller = $state<HTMLDivElement>();
   let strip = $state<string | null>(null);
   let dur = $state(0);
-  let t = $state(0);
+  let vw = $state(0);
+  let vh = $state(0);
+  let fit = $state({ w: 0, h: 0 });
+  let baseW = $state(800);
+  let zoom = $state(1);
+  let clips = $state<Clip[]>([]);
+  /** The clip the playhead is in, and the playhead (seconds into the edit). */
+  let cur = $state(0);
+  let T = $state(0);
   let playing = $state(false);
-  let parts = $state<Part[]>([]);
-  let mute = $state(false);
   let selected = $state<number | null>(null);
+  let mute = $state(false);
+  let speed = $state(1);
+  let crop = $state<Box>({ ...FULL });
+  let ratio = $state<number | "orig" | null>(null);
+  /** While dragging a clip's left end: how far (px) the clips from `i` on are pushed, so the
+   *  end stays under the pointer; the gap closes when you let go. */
+  let shift = $state<{ i: number; px: number } | null>(null);
+  let hover = $state<number | null>(null);
   let saving = $state<number | null>(null);
   let past: string[] = [];
   let future: string[] = [];
 
-  let kept = $derived(parts.filter((p) => !p.off));
-  let length = $derived(kept.reduce((s, p) => s + p.b - p.a, 0));
-  let changed = $derived(mute || parts.length > 1 || parts.some((p) => p.off));
+  let starts = $derived.by(() => {
+    const out: number[] = [];
+    let s = 0;
+    for (const c of clips) {
+      out.push(s);
+      s += c.b - c.a;
+    }
+    return out;
+  });
+  let total = $derived(clips.reduce((s, c) => s + c.b - c.a, 0));
+  let pps = $derived(dur ? (baseW * zoom) / dur : 100);
+  let laneW = $derived(Math.max(total, dur) * pps);
+  let cropped = $derived(crop.x > 0.001 || crop.y > 0.001 || crop.w < 0.999 || crop.h < 0.999);
+  let cropPx = $derived({ w: Math.round((crop.w * vw) / 2) * 2, h: Math.round((crop.h * vh) / 2) * 2 });
+  let changed = $derived(
+    mute || cropped || speed !== 1 || clips.length !== 1 || (clips[0] && (clips[0].a > 0.01 || clips[0].b < dur - 0.01)),
+  );
 
   onMount(() => {
-    api.getItem(id).then((d) => (item = d), (e) => (toast(String(e), "error"), close()));
-    api.videoStrip(id).then((p) => (strip = p ? fileSrc(p) ?? null : null), () => {});
+    api.getItem(id).then((d) => (item = d), (e) => (toast(String(e), "error"), (store.editId = null)));
+    api.videoStrip(id).then((p) => (strip = p ? (fileSrc(p) ?? null) : null), () => {});
     const un = listen<{ id: number; progress: number }>("edit-progress", (e) => {
       if (e.payload.id === id && saving != null) saving = e.payload.progress;
     });
@@ -43,193 +86,339 @@
     };
   });
 
+  $effect(() => {
+    if (!stage) return;
+    const ro = new ResizeObserver(() => measure());
+    ro.observe(stage);
+    return () => ro.disconnect();
+  });
+  $effect(() => {
+    if (!scroller) return;
+    const ro = new ResizeObserver(() => scroller && (baseW = Math.max(200, scroller.clientWidth - 44)));
+    ro.observe(scroller);
+    return () => ro.disconnect();
+  });
+  $effect(() => {
+    if (video) video.playbackRate = speed;
+  });
+  function measure() {
+    if (!stage || !vw || !vh) return;
+    const r = stage.getBoundingClientRect();
+    const s = Math.min((r.width - 40) / vw, (r.height - 40) / vh);
+    fit = { w: Math.max(0, vw * s), h: Math.max(0, vh * s) };
+  }
   function loaded() {
     if (!video) return;
+    vw = video.videoWidth;
+    vh = video.videoHeight;
     dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : (item?.duration_ms ?? 0) / 1000;
-    if (!parts.length) parts = [{ a: 0, b: dur, off: false }];
+    if (!clips.length) clips = [{ a: 0, b: dur }];
+    video.playbackRate = speed;
+    measure();
   }
+
+  const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
 
   // ---- history
 
+  const snap = () => JSON.stringify({ clips, mute, speed, crop, ratio });
   function snapshot() {
-    past.push(JSON.stringify({ parts, mute }));
+    past.push(snap());
     if (past.length > 100) past.shift();
     future = [];
   }
   function restoreFrom(from: string[], to: string[]) {
     const s = from.pop();
     if (!s) return;
-    to.push(JSON.stringify({ parts, mute }));
-    const v = JSON.parse(s);
-    parts = v.parts;
-    mute = v.mute;
+    to.push(snap());
+    ({ clips, mute, speed, crop, ratio } = JSON.parse(s));
     selected = null;
+    seek(Math.min(T, total));
   }
   const undo = () => restoreFrom(past, future);
   const redo = () => restoreFrom(future, past);
 
+  // ---- playhead
+
+  function clipAt(x: number) {
+    for (let i = clips.length - 1; i >= 0; i--) if (x >= starts[i] - 1e-6) return i;
+    return 0;
+  }
+  /** Move the playhead to `x` seconds into the edit. */
+  function seek(x: number) {
+    T = clamp(x, 0, total);
+    cur = clipAt(Math.min(T, total - 1e-3));
+    const c = clips[cur];
+    if (video && c) video.currentTime = clamp(c.a + (T - starts[cur]), c.a, c.b);
+  }
+  /** The time in the original video under the playhead. */
+  const srcNow = () => (clips[cur] ? clips[cur].a + (T - starts[cur]) : 0);
+
+  function togglePlay() {
+    if (!video) return;
+    if (!video.paused) return video.pause();
+    if (T >= total - 0.03) seek(0);
+    video.play();
+  }
+  /** While playing: go from clip to clip, stop at the end, keep the playhead in view. */
+  function follow() {
+    if (!video || video.paused) return;
+    const c = clips[cur];
+    if (!c) return;
+    const s = video.currentTime;
+    if (s >= c.b - 0.015) {
+      if (cur < clips.length - 1) {
+        cur++;
+        video.currentTime = clips[cur].a;
+        T = starts[cur];
+      } else {
+        video.pause();
+        T = total;
+      }
+    } else if (s < c.a - 0.15) video.currentTime = c.a;
+    else T = starts[cur] + (s - c.a);
+    if (scroller && zoom > 1) {
+      const x = T * pps;
+      if (x < scroller.scrollLeft || x > scroller.scrollLeft + scroller.clientWidth - 60) scroller.scrollLeft = x - 60;
+    }
+  }
+  $effect(() => {
+    if (!playing) return;
+    let raf = 0;
+    const loop = () => {
+      follow();
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  });
+
   // ---- editing
 
-  function partAt(x: number) {
-    const i = parts.findIndex((p) => x >= p.a && x < p.b);
-    return i < 0 ? parts.length - 1 : i;
-  }
-  /** Split the part under `x` in two; returns false if `x` is too close to an edge. */
-  function splitAt(x: number, record = true) {
-    const i = partAt(x);
-    const p = parts[i];
-    if (!p || x - p.a < MIN || p.b - x < MIN) return false;
-    if (record) snapshot();
-    parts = [...parts.slice(0, i), { ...p, b: x }, { ...p, a: x }, ...parts.slice(i + 1)];
-    return true;
-  }
-  /** Join neighbouring parts that are both cut out, and drop slivers. */
-  function tidy(list: Part[]) {
-    const out: Part[] = [];
-    for (const p of list) {
-      if (p.b - p.a < MIN && list.length > 1) {
-        if (out.length) out[out.length - 1].b = p.b;
-        continue;
-      }
-      const last = out[out.length - 1];
-      if (last && last.off && p.off) last.b = p.b;
-      else out.push({ ...p });
-    }
-    if (out.length) {
-      out[0].a = 0;
-      out[out.length - 1].b = dur;
-    }
-    return out;
-  }
-  function setParts(list: Part[]) {
-    const next = tidy(list);
-    if (!next.some((p) => !p.off)) {
-      toast("Keep at least one part", "info");
-      return false;
-    }
-    parts = next;
-    return true;
-  }
-  function toggleCut(i = selected ?? partAt(t + 0.001)) {
-    const p = parts[i];
-    if (!p) return;
-    snapshot();
-    if (!setParts(parts.map((q, j) => (j === i ? { ...q, off: !q.off } : q)))) past.pop();
-    selected = null;
-  }
   function split() {
-    if (!splitAt(t)) toast("Move the playhead away from the edge of a part to split there", "info");
-  }
-  function trimStart() {
+    const i = clipAt(Math.min(T, total - 1e-3));
+    const c = clips[i];
+    const s = srcNow();
+    if (!c || s - c.a < MIN || c.b - s < MIN) return toast("Move the playhead inside a clip to split it", "info");
     snapshot();
-    splitAt(t, false);
-    if (!setParts(parts.map((p) => (p.b <= t + 1e-6 ? { ...p, off: true } : p)))) past.pop();
+    clips = [...clips.slice(0, i), { a: c.a, b: s }, { a: s, b: c.b }, ...clips.slice(i + 1)];
+    selected = i + 1;
   }
-  function trimEnd() {
+  function remove() {
+    const i = selected ?? clipAt(Math.min(T, total - 1e-3));
+    if (clips.length <= 1) return toast("That's the only clip: drag its ends to trim it, or split it first (S)", "info");
     snapshot();
-    splitAt(t, false);
-    if (!setParts(parts.map((p) => (p.a >= t - 1e-6 ? { ...p, off: true } : p)))) past.pop();
+    const at = starts[i];
+    clips = clips.filter((_, j) => j !== i);
+    selected = null;
+    seek(Math.min(at, total));
+  }
+  /** Q / W: trim the clip under the playhead up to it (Q: the part before, W: after). */
+  function trimTo(side: "before" | "after") {
+    const i = clipAt(Math.min(T, total - 1e-3));
+    const c = clips[i];
+    const s = srcNow();
+    if (!c || s - c.a < MIN || c.b - s < MIN) return;
+    snapshot();
+    clips = clips.map((k, j) => (j !== i ? k : side === "before" ? { a: s, b: k.b } : { a: k.a, b: s }));
+    seek(side === "before" ? starts[i] : starts[i] + (s - c.a));
   }
   function toggleMute() {
     snapshot();
     mute = !mute;
   }
-
-  // ---- playback
-
-  function seek(x: number) {
-    t = Math.min(Math.max(0, x), dur);
-    if (video) video.currentTime = t;
+  function setSpeed(s: number) {
+    if (s === speed) return;
+    snapshot();
+    speed = s;
   }
-  function togglePlay() {
-    if (!video) return;
-    if (video.paused) {
-      const first = kept[0];
-      const last = kept[kept.length - 1];
-      if (first && (t >= last.b - FRAME || t < first.a)) seek(first.a);
-      video.play();
-    } else video.pause();
-  }
-  /** While playing, jump over the parts that are cut out, and loop over what's kept. */
-  function skipCut() {
-    if (!video || video.paused) return;
-    t = video.currentTime;
-    const p = parts[partAt(t)];
-    if (p?.off || t >= dur - 0.01) {
-      const next = kept.find((k) => k.a >= (p?.b ?? dur) - 1e-6) ?? kept[0];
-      if (next) {
-        video.currentTime = next.a;
-        t = next.a;
-      }
-    }
-  }
-  $effect(() => {
-    if (!playing || !video) return;
-    let raf = 0;
-    const tick = () => {
-      skipCut();
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  });
 
   // ---- timeline pointer handling
 
-  const pct = (x: number) => (dur ? (x / dur) * 100 : 0);
-  function timeAt(e: PointerEvent) {
-    const r = track!.getBoundingClientRect();
-    return Math.min(Math.max(0, ((e.clientX - r.left) / r.width) * dur), dur);
+  function xAt(e: PointerEvent | MouseEvent) {
+    const lane = scroller!.querySelector(".lane")!.getBoundingClientRect();
+    return e.clientX - lane.left;
   }
-  function onTrackDown(e: PointerEvent) {
-    if (e.button !== 0 || !dur) return;
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    const x = timeAt(e);
-    selected = partAt(x);
-    seek(x);
-    const move = (ev: PointerEvent) => seek(timeAt(ev));
+  function drag(onMove: (e: PointerEvent) => void, onUp?: (moved: boolean) => void) {
+    let moved = false;
+    const move = (e: PointerEvent) => {
+      moved = true;
+      onMove(e);
+    };
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      onUp?.(moved);
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
   }
-  /** Drag the edge between part `i` and part `i + 1`. */
-  function dragEdge(e: PointerEvent, i: number) {
+  /** Click or drag on the ruler / empty timeline: move the playhead. */
+  function scrub(e: PointerEvent, select: number | null = null) {
+    if (e.button !== 0 || !dur) return;
+    e.preventDefault();
+    selected = select;
+    video?.pause();
+    seek(xAt(e) / pps);
+    drag((ev) => seek(xAt(ev) / pps));
+  }
+  /** Drag a clip's end. `side` a = its start, b = its end. */
+  function trimDrag(e: PointerEvent, i: number, side: "a" | "b") {
     if (e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
+    video?.pause();
     snapshot();
-    const before = parts;
-    let list = parts.map((p) => ({ ...p }));
-    // The outer grips: start a cut-out part of zero width at that end, then drag its edge.
-    if (i === -1) {
-      list = [{ a: 0, b: 0, off: true }, ...list];
-      i = 0;
-    } else if (i === list.length - 1) {
-      list = [...list, { a: dur, b: dur, off: true }];
+    selected = i;
+    const c0 = { ...clips[i] };
+    const x0 = e.clientX;
+    const playX = T * pps;
+    drag(
+      (ev) => {
+        let d = (ev.clientX - x0) / pps;
+        if (side === "b") {
+          // Snap the end onto the playhead.
+          const edge = (starts[i] + (c0.b - c0.a) + d) * pps;
+          if (Math.abs(edge - playX) < SNAP_PX) d = T - starts[i] - (c0.b - c0.a);
+          const b = clamp(c0.b + d, c0.a + MIN, dur);
+          clips[i] = { a: c0.a, b };
+          if (video) video.currentTime = b - 0.001;
+        } else {
+          const edge = (starts[i] + d) * pps;
+          if (Math.abs(edge - playX) < SNAP_PX) d = T - starts[i];
+          const a = clamp(c0.a + d, 0, c0.b - MIN);
+          clips[i] = { a, b: c0.b };
+          shift = { i, px: (a - c0.a) * pps };
+          if (video) video.currentTime = a;
+        }
+      },
+      (moved) => {
+        shift = null;
+        if (!moved) past.pop();
+        seek(side === "a" ? starts[i] : starts[i] + clips[i].b - clips[i].a);
+      },
+    );
+  }
+  async function setZoom(z: number, anchorPx?: number) {
+    if (!scroller) return;
+    const px = anchorPx ?? scroller.clientWidth / 2;
+    const at = (scroller.scrollLeft + px - 22) / pps;
+    zoom = clamp(z, 1, 50);
+    await tick();
+    scroller.scrollLeft = at * pps - px + 22;
+  }
+  function onWheel(e: WheelEvent) {
+    if (!scroller) return;
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      setZoom(zoom * (e.deltaY < 0 ? 1.25 : 0.8), e.clientX - scroller.getBoundingClientRect().left);
+    } else if (zoom > 1 && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      e.preventDefault();
+      scroller.scrollLeft += e.deltaY;
     }
-    parts = list;
-    selected = null;
-    const lo = parts[i].a;
-    const hi = parts[i + 1].b;
-    const move = (ev: PointerEvent) => {
-      const x = Math.min(Math.max(timeAt(ev), lo), hi);
-      parts[i].b = x;
-      parts[i + 1].a = x;
-      seek(x);
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      if (!setParts(parts)) {
-        parts = before;
+  }
+  let ticks = $derived.by(() => {
+    const span = Math.max(total, dur);
+    if (!span) return { major: [] as number[], minor: [] as number[] };
+    const step = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300].find((s) => s * pps >= 80) ?? 600;
+    const major: number[] = [];
+    const minor: number[] = [];
+    for (let i = 0; i * step <= span + 1e-6; i++) {
+      major.push(i * step);
+      for (let j = 1; j < 5; j++) if ((i + j / 5) * step < span) minor.push((i + j / 5) * step);
+    }
+    return { major, minor };
+  });
+  const clipLeft = (i: number) => starts[i] * pps + (shift && i >= shift.i ? shift.px : 0);
+
+  // ---- crop
+
+  function shape(): number | null {
+    if (ratio == null || !vw || !vh) return null;
+    const r = ratio === "orig" ? vw / vh : ratio;
+    return (r * vh) / vw;
+  }
+  function pickRatio(r: number | "orig" | null) {
+    snapshot();
+    ratio = r;
+    const n = shape();
+    if (n == null) return;
+    let w = 1;
+    let h = w / n;
+    if (h > 1) {
+      h = 1;
+      w = n;
+    }
+    const cx = crop.x + crop.w / 2;
+    const cy = crop.y + crop.h / 2;
+    crop = { w, h, x: clamp(cx - w / 2, 0, 1 - w), y: clamp(cy - h / 2, 0, 1 - h) };
+  }
+  function resetCrop() {
+    snapshot();
+    crop = { ...FULL };
+    ratio = null;
+  }
+  function dragCrop(e: PointerEvent, mode: string) {
+    if (e.button !== 0 || !frame) return;
+    e.stopPropagation();
+    e.preventDefault();
+    snapshot();
+    const r = frame.getBoundingClientRect();
+    const start = { ...crop };
+    const px = e.clientX;
+    const py = e.clientY;
+    const minW = 40 / r.width;
+    const minH = 40 / r.height;
+    const n = shape();
+    drag(
+      (ev) => {
+        const dx = (ev.clientX - px) / r.width;
+        const dy = (ev.clientY - py) / r.height;
+        if (mode === "move") {
+          crop = { ...start, x: clamp(start.x + dx, 0, 1 - start.w), y: clamp(start.y + dy, 0, 1 - start.h) };
+          return;
+        }
+        let L = start.x;
+        let Tp = start.y;
+        let R = start.x + start.w;
+        let B = start.y + start.h;
+        if (mode.includes("w")) L = clamp(L + dx, 0, R - minW);
+        if (mode.includes("e")) R = clamp(R + dx, L + minW, 1);
+        if (mode.includes("n")) Tp = clamp(Tp + dy, 0, B - minH);
+        if (mode.includes("s")) B = clamp(B + dy, Tp + minH, 1);
+        if (n == null) {
+          crop = { x: L, y: Tp, w: R - L, h: B - Tp };
+          return;
+        }
+        // A fixed shape grows from the opposite corner or edge and stays inside the picture.
+        const hz = mode.includes("e") || mode.includes("w");
+        const vt = mode.includes("n") || mode.includes("s");
+        let w = R - L;
+        let h = B - Tp;
+        if (hz && !vt) h = w / n;
+        else if (vt && !hz) w = h * n;
+        else if (w / h > n) w = h * n;
+        else h = w / n;
+        const ax = mode.includes("w") ? R : mode.includes("e") ? L : start.x + start.w / 2;
+        const ay = mode.includes("n") ? B : mode.includes("s") ? Tp : start.y + start.h / 2;
+        const roomW = mode.includes("w") ? ax : mode.includes("e") ? 1 - ax : 2 * Math.min(ax, 1 - ax);
+        const roomH = mode.includes("n") ? ay : mode.includes("s") ? 1 - ay : 2 * Math.min(ay, 1 - ay);
+        const k = Math.min(1, roomW / w, roomH / h);
+        w *= k;
+        h *= k;
+        crop = {
+          w,
+          h,
+          x: mode.includes("w") ? ax - w : mode.includes("e") ? ax : ax - w / 2,
+          y: mode.includes("n") ? ay - h : mode.includes("s") ? ay : ay - h / 2,
+        };
+      },
+      (moved) => {
+        if (moved) return;
         past.pop();
-      }
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
+        if (mode === "move") togglePlay();
+      },
+    );
   }
 
   // ---- saving
@@ -239,20 +428,20 @@
     if (!changed) return toast("Nothing changed yet", "info");
     video?.pause();
     saving = 0;
-    const keep = kept.map((p) => [Math.round(p.a * 1000), Math.round(p.b * 1000)] as [number, number]);
+    const keep = clips.map((c) => [Math.round(c.a * 1000), Math.round(c.b * 1000)] as [number, number]);
+    const box = cropped && vw && vh ? ([Math.round(crop.x * vw), Math.round(crop.y * vh), cropPx.w, cropPx.h] as [number, number, number, number]) : null;
     try {
-      const r = await api.editVideo(id, keep, mute, replace);
-      const old = id;
-      if (store.viewerId === old) store.viewerId = replace ? r.id : store.viewerId;
+      const r = await api.editVideo(id, { keep, mute, crop: box, speed }, replace);
+      if (store.viewerId === id && replace) store.viewerId = r.id;
       store.editId = null;
       await store.refreshAll();
       const where = item.on_discord ? " It uploads to Discord in the background." : "";
       toast(replace ? `Saved the edit.${where}` : `Saved as a new meme.${where}`, "success", 8000, {
         label: "Undo",
         run: async () => {
-          if (replace) await api.restoreItems([old]);
+          if (replace) await api.restoreItems([id]);
           await api.trashItems([r.id]);
-          if (store.viewerId === r.id) store.viewerId = replace ? old : null;
+          if (store.viewerId === r.id) store.viewerId = replace ? id : null;
           await store.refreshAll();
         },
       });
@@ -271,7 +460,12 @@
   function fmt(s: number) {
     const m = Math.floor(s / 60);
     const sec = s - m * 60;
-    return `${m}:${sec.toFixed(1).padStart(4, "0")}`;
+    return `${String(m).padStart(2, "0")}:${sec.toFixed(1).padStart(4, "0")}`;
+  }
+  function label(s: number) {
+    const m = Math.floor(s / 60);
+    const sec = s - m * 60;
+    return Number.isInteger(Math.round(sec * 100) / 100) ? `${m}:${String(Math.round(sec)).padStart(2, "0")}` : `${m}:${sec.toFixed(1).padStart(4, "0")}`;
   }
 
   function onKey(e: KeyboardEvent) {
@@ -283,20 +477,24 @@
       e.stopPropagation();
       return;
     }
-    if (e.key === "Escape") close();
-    else if (e.key === " ") togglePlay();
-    else if (e.key === "ArrowLeft") seek(t - (e.shiftKey ? 1 : FRAME));
-    else if (e.key === "ArrowRight") seek(t + (e.shiftKey ? 1 : FRAME));
-    else if (e.key === "Home") seek(kept[0]?.a ?? 0);
-    else if (e.key === "End") seek(kept[kept.length - 1]?.b ?? dur);
+    if (e.key === "Escape") {
+      if (selected != null) selected = null;
+      else close();
+    } else if (e.key === " ") togglePlay();
+    else if ((e.key === "Delete" || e.key === "Backspace") && !ctrl) remove();
+    else if (e.key === "ArrowLeft") seek(T - (e.shiftKey ? 1 : FRAME));
+    else if (e.key === "ArrowRight") seek(T + (e.shiftKey ? 1 : FRAME));
+    else if (e.key === "Home") seek(0);
+    else if (e.key === "End") seek(total);
     else if (ctrl && k === "z" && !e.shiftKey) undo();
     else if (ctrl && (k === "y" || (k === "z" && e.shiftKey))) redo();
     else if (ctrl && k === "s") save(!e.shiftKey);
+    else if (ctrl && (e.key === "=" || e.key === "+")) setZoom(zoom * 1.5);
+    else if (ctrl && e.key === "-") setZoom(zoom / 1.5);
     else if (ctrl) return;
-    else if (k === "s") split();
-    else if (e.key === "Delete" || e.key === "Backspace" || k === "x") toggleCut();
-    else if (k === "i") trimStart();
-    else if (k === "o") trimEnd();
+    else if (k === "s" || k === "b") split();
+    else if (k === "q") trimTo("before");
+    else if (k === "w") trimTo("after");
     else if (k === "m") toggleMute();
     else return;
     e.preventDefault();
@@ -304,7 +502,7 @@
   }
 </script>
 
-<svelte:window onkeydowncapture={onKey} />
+<svelte:window onkeydowncapture={onKey} onresize={measure} />
 
 <div class="editor" role="dialog" aria-label="Edit video">
   <div class="bar">
@@ -319,102 +517,170 @@
     </button>
   </div>
 
-  <div class="stage">
-    {#if item}
-      <!-- svelte-ignore a11y_media_has_caption -->
-      <video
-        bind:this={video}
-        src={fileSrc(item.media_path)}
-        preload="auto"
-        muted={mute}
-        onloadedmetadata={loaded}
-        onplay={() => (playing = true)}
-        onpause={() => ((playing = false), video && (t = video.currentTime))}
-        onseeked={() => !playing && video && (t = video.currentTime)}
-        ontimeupdate={skipCut}
-        onclick={togglePlay}
-      ></video>
-    {/if}
-    {#if saving != null}
-      <div class="saving">
-        <div class="label">Saving the edit… {Math.round(saving * 100)}%</div>
-        <div class="meter"><div style="width: {saving * 100}%"></div></div>
-      </div>
-    {/if}
+  <div class="main">
+    <div class="stage" bind:this={stage}>
+      {#if item}
+        <div class="frame" bind:this={frame} style:width="{fit.w}px" style:height="{fit.h}px">
+          <!-- svelte-ignore a11y_media_has_caption -->
+          <video
+            bind:this={video}
+            src={fileSrc(item.media_path)}
+            preload="auto"
+            muted={mute}
+            onloadedmetadata={loaded}
+            onplay={() => (playing = true)}
+            onpause={() => (playing = false)}
+            ontimeupdate={follow}
+          ></video>
+          {#if cropped}
+            <div class="dim"><div style:left="{crop.x * 100}%" style:top="{crop.y * 100}%" style:width="{crop.w * 100}%" style:height="{crop.h * 100}%"></div></div>
+          {/if}
+          <div class="crop" style:left="{crop.x * 100}%" style:top="{crop.y * 100}%" style:width="{crop.w * 100}%" style:height="{crop.h * 100}%">
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div class="move" class:can={cropped} onpointerdown={(e) => dragCrop(e, "move")}></div>
+            {#each ["n", "s", "e", "w", "ne", "nw", "se", "sw"] as h (h)}
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <div class="h {h}" onpointerdown={(e) => dragCrop(e, h)} title="Drag to crop"></div>
+            {/each}
+            {#if cropped}<span class="size mono">{cropPx.w} × {cropPx.h}</span>{/if}
+          </div>
+        </div>
+      {/if}
+      {#if saving != null}
+        <div class="saving">
+          <div>Saving the edit… {Math.round(saving * 100)}%</div>
+          <div class="meter"><div style="width: {saving * 100}%"></div></div>
+        </div>
+      {/if}
+    </div>
+
+    <aside class="panel">
+      <section>
+        <h4>Crop</h4>
+        <div class="pills">
+          {#each RATIOS as r (r.label)}
+            <button class="pill" class:on={ratio === r.r} onclick={() => pickRatio(r.r)}>{r.label}</button>
+          {/each}
+        </div>
+        <div class="note">
+          {#if cropped}{cropPx.w} × {cropPx.h}
+            <button class="link" onclick={resetCrop}>Reset</button>
+          {:else}Drag the corners of the picture{/if}
+        </div>
+      </section>
+      <section>
+        <h4>Speed</h4>
+        <div class="pills four">
+          {#each SPEEDS as s (s)}
+            <button class="pill" class:on={speed === s} onclick={() => setSpeed(s)}>{s}x</button>
+          {/each}
+        </div>
+      </section>
+      <section>
+        <h4>Sound</h4>
+        <button class="switch" class:off={mute} onclick={toggleMute} title="Sound on / off (M)">
+          <span class="knob"></span>{mute ? "Off" : "On"}
+        </button>
+      </section>
+      <section class="out">
+        <h4>Result</h4>
+        <div class="mono big">{fmt(total / speed)}</div>
+        <div class="note">
+          {clips.length} {clips.length === 1 ? "clip" : "clips"}{cropped ? ` · ${cropPx.w}×${cropPx.h}` : ""}{speed !== 1 ? ` · ${speed}x` : ""}{mute ? " · no sound" : ""}
+        </div>
+      </section>
+    </aside>
   </div>
 
-  <div class="tools">
-    <button class="icon play" onclick={togglePlay} title="Play / pause (Space)" aria-label="Play or pause"><Icon name={playing ? "pause" : "play"} /></button>
-    <span class="mono time">{fmt(t)} <span class="faint">/ {fmt(dur)}</span></span>
-    <div class="spacer"></div>
-    <button class="ghost" onclick={trimStart} title="Cut everything before the playhead (I)"><Icon name="trim-start" />Start here</button>
-    <button class="ghost" onclick={trimEnd} title="Cut everything after the playhead (O)"><Icon name="trim-end" />End here</button>
-    <button class="ghost" onclick={split} title="Split at the playhead, then cut a part out (S)"><Icon name="split" />Split</button>
-    <button class="ghost" onclick={() => toggleCut()} title="Cut out the selected part, or bring it back (Del)">
-      <Icon name="scissors" />{parts[selected ?? partAt(t + 0.001)]?.off ? "Keep part" : "Cut part"}
-    </button>
-    <button class="ghost" class:on={mute} onclick={toggleMute} title="Remove the sound (M)"><Icon name={mute ? "volume-x" : "volume"} />{mute ? "No sound" : "Sound"}</button>
-    <button class="ghost icon" onclick={undo} title="Undo (Ctrl+Z)" aria-label="Undo"><Icon name="undo" /></button>
-    <div class="spacer"></div>
-    <span class="result" class:changed>{changed ? `New length ${fmt(length)}` : "No changes"}</span>
+  <div class="toolbar">
+    <div class="group">
+      <button class="ghost icon" onclick={split} title="Split at the playhead (S)" aria-label="Split"><Icon name="scissors" /></button>
+      <button class="ghost icon" onclick={remove} title="Delete the selected clip (Del)" aria-label="Delete clip"><Icon name="trash" /></button>
+      <button class="ghost icon" onclick={() => trimTo("before")} title="Trim away the start of the clip, up to the playhead (Q)" aria-label="Trim start"><Icon name="trim-start" /></button>
+      <button class="ghost icon" onclick={() => trimTo("after")} title="Trim away the end of the clip, from the playhead (W)" aria-label="Trim end"><Icon name="trim-end" /></button>
+    </div>
+    <div class="group center">
+      <button class="icon playbtn" onclick={togglePlay} title="Play / pause (Space)" aria-label="Play or pause"><Icon name={playing ? "pause" : "play"} fill /></button>
+      <span class="mono time">{fmt(T)} / {fmt(total)}</span>
+    </div>
+    <div class="group right">
+      <button class="ghost icon" onclick={undo} title="Undo (Ctrl+Z)" aria-label="Undo"><Icon name="undo" /></button>
+      <button class="ghost icon" onclick={redo} title="Redo (Ctrl+Y)" aria-label="Redo"><Icon name="redo" /></button>
+      <button class="ghost icon" onclick={() => setZoom(zoom / 1.5)} disabled={zoom <= 1} title="Zoom out (Ctrl+scroll)" aria-label="Zoom out"><Icon name="zoom-out" /></button>
+      <button class="ghost icon" onclick={() => setZoom(zoom * 1.5)} title="Zoom in (Ctrl+scroll)" aria-label="Zoom in"><Icon name="zoom-in" /></button>
+    </div>
   </div>
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="track" bind:this={track} onpointerdown={onTrackDown} style:background-image={strip ? `url("${strip}")` : undefined}>
-    {#each parts as p, i (i + ":" + p.a)}
-      <div class="part" class:off={p.off} class:sel={selected === i} style:left="{pct(p.a)}%" style:width="{pct(p.b - p.a)}%">
-        {#if p.off}<Icon name="scissors" size={14} />{/if}
+  <div class="scroller" bind:this={scroller} onwheel={onWheel}>
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="lane"
+      style:width="{laneW}px"
+      onpointerdown={(e) => scrub(e)}
+      onpointermove={(e) => (hover = clamp(xAt(e) / pps, 0, total))}
+      onpointerleave={() => (hover = null)}
+    >
+      <div class="ruler">
+        {#each ticks.minor as x (x)}<span class="minor" style:left="{x * pps}px"></span>{/each}
+        {#each ticks.major as x (x)}<span class="major" style:left="{x * pps}px"><i>{label(x)}</i></span>{/each}
       </div>
-    {/each}
-    {#if parts.length && !parts[0].off}
-      <div class="grip start" style:left="0%" onpointerdown={(e) => dragEdge(e, -1)} title="Drag to trim the start"></div>
-    {/if}
-    {#each parts.slice(0, -1) as p, i (i + ":" + p.b)}
-      <div
-        class="edge"
-        class:grip={p.off !== parts[i + 1].off}
-        class:start={p.off && !parts[i + 1].off}
-        class:end={!p.off && parts[i + 1].off}
-        style:left="{pct(p.b)}%"
-        onpointerdown={(e) => dragEdge(e, i)}
-        title="Drag to move this cut"
-      ></div>
-    {/each}
-    {#if parts.length && !parts[parts.length - 1].off}
-      <div class="grip end" style:left="100%" onpointerdown={(e) => dragEdge(e, parts.length - 1)} title="Drag to trim the end"></div>
-    {/if}
-    <div class="playhead" style:left="{pct(t)}%"></div>
+      <div class="track">
+        {#each clips as c, i (i)}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            class="clip"
+            class:sel={selected === i}
+            style:left="{clipLeft(i)}px"
+            style:width="{(c.b - c.a) * pps}px"
+            style:background-image={strip ? `url("${strip}")` : undefined}
+            style:background-size="{dur * pps}px 100%"
+            style:background-position="{-c.a * pps}px 0"
+            onpointerdown={(e) => (e.stopPropagation(), scrub(e, i))}
+          >
+            <span class="len mono">{(c.b - c.a).toFixed(1)}s</span>
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div class="end a" onpointerdown={(e) => trimDrag(e, i, "a")} title="Drag to trim"></div>
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div class="end b" onpointerdown={(e) => trimDrag(e, i, "b")} title="Drag to trim"></div>
+          </div>
+        {/each}
+      </div>
+      {#if hover != null && !shift}
+        <div class="hover" style:left="{hover * pps}px"></div>
+      {/if}
+      <div class="playhead" style:left="{T * pps}px"><span class="knob"></span></div>
+    </div>
   </div>
   <div class="hints faint">
-    <kbd>Space</kbd> play · <kbd>←</kbd><kbd>→</kbd> frame (<kbd>Shift</kbd> 1 s) · <kbd>I</kbd>/<kbd>O</kbd> start/end here · <kbd>S</kbd> split ·
-    <kbd>Del</kbd> cut part · <kbd>M</kbd> sound · drag the yellow grips to trim
+    Drag a clip's ends to trim · <kbd>S</kbd> split · <kbd>Del</kbd> delete clip · <kbd>Q</kbd>/<kbd>W</kbd> trim to the playhead ·
+    <kbd>Space</kbd> play · <kbd>←</kbd><kbd>→</kbd> frame · <kbd>Ctrl</kbd>+scroll zoom · drag the picture's corners to crop
   </div>
 </div>
 
 <style>
   .editor {
+    --blue: #3d8bff;
     position: fixed;
     inset: 0;
     z-index: 88;
-    background: rgba(11, 12, 13, 0.98);
+    background: #121212;
     display: grid;
     grid-template-rows: auto 1fr auto auto auto;
+    user-select: none;
   }
-  .bar,
-  .tools {
+  .bar {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 10px 14px;
-  }
-  .bar {
-    border-bottom: 1px solid var(--line);
+    padding: 8px 14px;
+    border-bottom: 1px solid #222;
   }
   .title {
     font-weight: 600;
   }
   .name {
-    max-width: 40vw;
+    max-width: 34vw;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -422,19 +688,123 @@
   .spacer {
     flex: 1;
   }
+  .main {
+    display: grid;
+    grid-template-columns: 1fr 250px;
+    min-height: 0;
+  }
   .stage {
     position: relative;
     display: grid;
     place-items: center;
     min-height: 0;
-    padding: 14px;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .frame {
+    position: relative;
   }
   video {
-    max-width: 100%;
-    max-height: 100%;
-    object-fit: contain;
-    min-height: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .crop {
+    position: absolute;
+    outline: 1px solid var(--blue);
+  }
+  .dim {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .dim div {
+    position: absolute;
+    box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.72);
+  }
+  .move {
+    position: absolute;
+    inset: 0;
     cursor: pointer;
+  }
+  .move.can {
+    cursor: move;
+  }
+  .h {
+    position: absolute;
+    width: 20px;
+    height: 20px;
+    margin: -10px 0 0 -10px;
+    z-index: 1;
+  }
+  .h::after {
+    content: "";
+    position: absolute;
+    inset: 4px;
+    background: #fff;
+    border: 2px solid var(--blue);
+    border-radius: 50%;
+  }
+  .h.n,
+  .h.s {
+    left: 50%;
+    cursor: ns-resize;
+  }
+  .h.e,
+  .h.w {
+    top: 50%;
+    cursor: ew-resize;
+  }
+  .h.n::after,
+  .h.s::after {
+    inset: 7px 3px;
+    border-radius: 2px;
+    border-width: 1px;
+  }
+  .h.e::after,
+  .h.w::after {
+    inset: 3px 7px;
+    border-radius: 2px;
+    border-width: 1px;
+  }
+  .h.n,
+  .h.ne,
+  .h.nw {
+    top: 0;
+  }
+  .h.s,
+  .h.se,
+  .h.sw {
+    top: 100%;
+  }
+  .h.w,
+  .h.nw,
+  .h.sw {
+    left: 0;
+  }
+  .h.e,
+  .h.ne,
+  .h.se {
+    left: 100%;
+  }
+  .h.ne,
+  .h.sw {
+    cursor: nesw-resize;
+  }
+  .h.nw,
+  .h.se {
+    cursor: nwse-resize;
+  }
+  .size {
+    position: absolute;
+    left: 8px;
+    top: 8px;
+    font-size: 11px;
+    background: rgba(0, 0, 0, 0.65);
+    padding: 1px 6px;
+    border-radius: 4px;
+    pointer-events: none;
   }
   .saving {
     position: absolute;
@@ -444,111 +814,272 @@
     gap: 10px;
     background: rgba(0, 0, 0, 0.6);
     text-align: center;
+    z-index: 5;
   }
   .meter {
     width: 320px;
     height: 6px;
     border-radius: 3px;
-    background: var(--bg-3, #333);
+    background: #333;
     overflow: hidden;
   }
   .meter div {
     height: 100%;
-    background: var(--accent);
+    background: var(--blue);
     transition: width 0.2s;
   }
-  .tools {
-    border-top: 1px solid var(--line);
-    flex-wrap: wrap;
+  .panel {
+    border-left: 1px solid #222;
+    padding: 12px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  section {
+    background: #1b1b1b;
+    border-radius: 8px;
+    padding: 10px 12px 12px;
+  }
+  h4 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    font-weight: 500;
+    color: #aaa;
+  }
+  .pills {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+  }
+  .pills.four {
+    grid-template-columns: repeat(4, 1fr);
+  }
+  .pill {
+    justify-content: center;
+    padding: 6px 0;
+    font-size: 12px;
+    background: #121212;
+    border: 1px solid #333;
+    border-radius: 6px;
+  }
+  .pill.on {
+    background: #f2f2f2;
+    color: #111;
+    border-color: #f2f2f2;
+  }
+  .note {
+    margin-top: 8px;
+    font-size: 12px;
+    color: #888;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .link {
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--blue);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    background: none;
+    border: none;
+    padding: 0;
+    font-size: 13px;
+  }
+  .switch .knob {
+    width: 34px;
+    height: 20px;
+    border-radius: 10px;
+    background: #f2f2f2;
+    position: relative;
+  }
+  .switch .knob::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 17px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #121212;
+    transition: left 0.12s;
+  }
+  .switch.off .knob {
+    background: #444;
+  }
+  .switch.off .knob::after {
+    left: 3px;
+    background: #999;
+  }
+  .out .big {
+    font-size: 20px;
+  }
+  .toolbar {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    padding: 6px 14px;
+    margin: 0 10px;
+    background: #1b1b1b;
+    border-radius: 8px;
+  }
+  .group {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+  }
+  .group.center {
+    gap: 12px;
+  }
+  .group.right {
+    justify-content: flex-end;
+  }
+  .group :global(button.icon) {
+    width: 34px;
+    height: 32px;
+    justify-content: center;
+  }
+  .playbtn {
+    background: none;
+    border: none;
   }
   .time {
     font-size: 13px;
-    min-width: 120px;
+    font-weight: 600;
   }
-  .on {
-    color: var(--accent-text);
+  .scroller {
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 4px 22px 0;
   }
-  .result {
-    font-size: 12px;
-    color: var(--text-3, #888);
+  .lane {
+    position: relative;
+    min-width: 100%;
+    height: 110px;
+    cursor: pointer;
+    touch-action: none;
   }
-  .result.changed {
-    color: var(--accent-text);
+  .ruler {
+    position: relative;
+    height: 26px;
+    border-bottom: 1px solid #2a2a2a;
+  }
+  .major,
+  .minor {
+    position: absolute;
+    bottom: 0;
+    width: 1px;
+    background: #555;
+  }
+  .minor {
+    height: 4px;
+  }
+  .major {
+    height: 8px;
+    background: #888;
+  }
+  .major i {
+    position: absolute;
+    bottom: 9px;
+    left: 3px;
+    font-style: normal;
+    font-size: 10px;
+    color: #aaa;
+    white-space: nowrap;
   }
   .track {
     position: relative;
-    height: 58px;
-    margin: 4px 22px 8px;
-    border-radius: 6px;
-    background-color: var(--bg-2, #1c1d1f);
-    background-size: 100% 100%;
-    cursor: text;
-    touch-action: none;
-    user-select: none;
+    height: 52px;
+    margin-top: 14px;
   }
-  .part {
+  .clip {
     position: absolute;
     top: 0;
     bottom: 0;
+    border: 2px solid #e8e8e8;
+    border-radius: 6px;
+    background-color: #333;
+    background-repeat: no-repeat;
+    box-sizing: border-box;
+    cursor: pointer;
+    overflow: hidden;
+  }
+  .clip.sel {
+    border-color: var(--blue);
+    box-shadow: 0 0 0 1px var(--blue);
+  }
+  .len {
+    position: absolute;
+    left: 14px;
+    top: 3px;
+    font-size: 10px;
+    background: rgba(0, 0, 0, 0.6);
+    padding: 0 4px;
+    border-radius: 3px;
+    pointer-events: none;
+  }
+  .end {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 12px;
+    background: #e8e8e8;
+    cursor: ew-resize;
     display: grid;
     place-items: center;
-    color: #fff;
-    box-sizing: border-box;
   }
-  .part.off {
-    background: repeating-linear-gradient(135deg, rgba(0, 0, 0, 0.78) 0 6px, rgba(0, 0, 0, 0.62) 6px 12px);
+  .clip.sel .end {
+    background: var(--blue);
   }
-  .part.sel {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
-  }
-  .edge,
-  .grip {
-    position: absolute;
-    top: -4px;
-    bottom: -4px;
-    width: 12px;
-    margin-left: -6px;
-    cursor: ew-resize;
-    z-index: 2;
-  }
-  .edge::after {
+  .end::after {
     content: "";
-    position: absolute;
-    left: 5px;
-    top: 4px;
-    bottom: 4px;
     width: 2px;
-    background: rgba(255, 255, 255, 0.85);
+    height: 16px;
+    border-radius: 1px;
+    background: #333;
   }
-  .grip::after {
-    content: "";
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    width: 7px;
-    background: #f5c542;
-    border-radius: 3px;
-  }
-  .grip.start::after {
-    left: 5px;
-  }
-  .grip.end::after {
+  .end.a {
     left: 0;
+  }
+  .end.b {
+    right: 0;
+  }
+  .hover {
+    position: absolute;
+    top: 26px;
+    bottom: 0;
+    width: 1px;
+    background: rgba(255, 255, 255, 0.3);
+    pointer-events: none;
   }
   .playhead {
     position: absolute;
-    top: -6px;
-    bottom: -6px;
+    top: 0;
+    bottom: 0;
     width: 2px;
     margin-left: -1px;
     background: #fff;
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
     pointer-events: none;
     z-index: 3;
   }
+  .playhead .knob {
+    position: absolute;
+    top: 12px;
+    left: -6px;
+    width: 14px;
+    height: 14px;
+    background: #fff;
+    border-radius: 3px 3px 50% 50%;
+  }
   .hints {
     font-size: 12px;
-    padding: 0 22px 12px;
+    padding: 4px 22px 10px;
   }
 </style>

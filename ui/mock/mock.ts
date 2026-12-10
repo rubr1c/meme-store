@@ -322,7 +322,7 @@ mockIPC(
       case "open_library_folder":
         return null;
       case "video_strip":
-        return A + "test-clip.jpg";
+        return A + "test-strip.jpg";
       case "edit_video": {
         const src = items.find((i) => i.id === args.id)!;
         for (let p = 0; p <= 1; p += 0.1) {
@@ -330,7 +330,7 @@ mockIPC(
           emit("edit-progress", { id: args.id, progress: Math.min(1, p) });
         }
         const id = Math.max(...items.map((i) => i.id)) + 1;
-        const ms = args.keep.reduce((s: number, [a, b]: [number, number]) => s + b - a, 0);
+        const ms = args.keep.reduce((s: number, [a, b]: [number, number]) => s + b - a, 0) / (args.speed ?? 1);
         items.push({ ...src, id, source_name: src.source_name.replace(/\.\w+$/, "") + " (edited).mp4", duration_ms: ms, folders: [...src.folders], tags: src.tags.map((t) => ({ ...t })), size: Math.round(src.size * 0.5) });
         if (args.replace) trashed.set(args.id, Date.now());
         return { id, replaced: args.replace };

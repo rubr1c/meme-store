@@ -20,18 +20,18 @@ const COLOR_FIXES: [Option<&str>; 3] = [
 /// Parts shorter than this are dropped (a stray click on the timeline).
 const MIN_PART_MS: i64 = 50;
 
-/// Sort the parts to keep, clamp them to the video and join ones that touch or overlap.
+/// The clips to keep, in the order they play: clamped to the video, slivers dropped, and a clip
+/// that carries straight on from the one before joined to it. Clips may repeat footage (a
+/// trimmed clip can reach into its neighbour's part), so they are never sorted or merged.
 pub fn clean_parts(keep: &[(i64, i64)], duration_ms: i64) -> Vec<(i64, i64)> {
-    let mut parts: Vec<(i64, i64)> = keep
-        .iter()
-        .map(|&(a, b)| (a.max(0), b.min(duration_ms)))
-        .filter(|(a, b)| b - a >= MIN_PART_MS)
-        .collect();
-    parts.sort_unstable();
-    let mut out: Vec<(i64, i64)> = Vec::with_capacity(parts.len());
-    for (a, b) in parts {
+    let mut out: Vec<(i64, i64)> = Vec::with_capacity(keep.len());
+    for &(a, b) in keep {
+        let (a, b) = (a.max(0), b.min(duration_ms));
+        if b - a < MIN_PART_MS {
+            continue;
+        }
         match out.last_mut() {
-            Some(last) if a <= last.1 + 20 => last.1 = last.1.max(b),
+            Some(last) if (a - last.1).abs() <= 20 => last.1 = b,
             _ => out.push((a, b)),
         }
     }
@@ -62,17 +62,66 @@ fn secs(ms: i64) -> String {
     format!("{:.3}", ms as f64 / 1000.0)
 }
 
-/// Write an MP4 of `src` with only the `keep` parts (ms), joined in order.
-/// `progress` gets 0.0..=1.0 as ffmpeg works.
-pub fn cut_video(ff: &Ffmpeg, src: &Path, keep: &[(i64, i64)], mute: bool, dst: &Path, mut progress: impl FnMut(f32)) -> Result<()> {
+/// A rectangle of the picture to keep, in pixels of the video as it is shown (after rotation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Crop {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Crop {
+    /// The ffmpeg filter. Sizes are made even (x264 needs that) and the box is kept inside the
+    /// picture, whatever the numbers say.
+    fn filter(&self) -> String {
+        let w = (self.w.max(16)) & !1;
+        let h = (self.h.max(16)) & !1;
+        let (x, y) = (self.x & !1, self.y & !1);
+        format!("crop=w='min({w}\\,iw)':h='min({h}\\,ih)':x='min({x}\\,iw-ow)':y='min({y}\\,ih-oh)'")
+    }
+}
+
+/// What to make of a video: the clips to keep (ms, in play order), sound, crop and speed.
+#[derive(Debug, Clone)]
+pub struct Edit {
+    pub keep: Vec<(i64, i64)>,
+    pub mute: bool,
+    pub crop: Option<Crop>,
+    /// 0.25..=4; 1 = as it was.
+    pub speed: f64,
+}
+
+/// `atempo` only goes from 0.5 to 2 per step, so chain steps for other speeds.
+fn atempo(speed: f64) -> String {
+    let mut s = speed;
+    let mut steps = Vec::new();
+    while s > 2.0 {
+        steps.push("atempo=2".to_string());
+        s /= 2.0;
+    }
+    while s < 0.5 {
+        steps.push("atempo=0.5".to_string());
+        s /= 0.5;
+    }
+    steps.push(format!("atempo={s:.4}"));
+    steps.join(",")
+}
+
+/// Write an MP4 of `src` with only the kept clips, joined in order, cropped and sped up as
+/// asked. `progress` gets 0.0..=1.0 as ffmpeg works.
+pub fn cut_video(ff: &Ffmpeg, src: &Path, edit: &Edit, dst: &Path, mut progress: impl FnMut(f32)) -> Result<()> {
     let info = probe_video(ff, src)?;
     let duration = info.duration_ms.filter(|d| *d > 0).context("can't tell how long the video is")?;
-    let parts = clean_parts(keep, duration);
+    let parts = clean_parts(&edit.keep, duration);
     if parts.is_empty() {
         bail!("nothing is left to keep");
     }
-    let audio = !mute && has_audio(ff, src)?;
-    let total_ms: i64 = parts.iter().map(|(a, b)| b - a).sum();
+    let speed = if edit.speed.is_finite() { edit.speed.clamp(0.25, 4.0) } else { 1.0 };
+    let sped = (speed - 1.0).abs() > 0.001;
+    let crop = edit.crop;
+    let audio = !edit.mute && has_audio(ff, src)?;
+    let total_ms = (parts.iter().map(|(a, b)| b - a).sum::<i64>() as f64 / speed).max(1.0);
     // Never bigger per second than the original: an edit shouldn't grow past Discord's limit
     // or take longer to upload than the original did.
     let cap = bitrate(ff, src).filter(|b| *b > 200_000).map(|b| {
@@ -94,22 +143,44 @@ pub fn cut_video(ff: &Ffmpeg, src: &Path, keep: &[(i64, i64)], mute: bool, dst: 
             }
             cmd.args(["-ss", &secs(a), "-t", &secs(b - a), "-i"]).arg(src);
         }
-        if n == 1 {
+        if n == 1 && crop.is_none() && !sped {
             cmd.args(["-map", "0:v:0"]);
             if audio {
                 cmd.args(["-map", "0:a:0"]);
             }
         } else {
+            // Join the clips (if more than one), then crop and change the speed.
             let mut graph = String::new();
-            for i in 0..n {
-                graph.push_str(&format!("[{i}:v:0]"));
-                if audio {
-                    graph.push_str(&format!("[{i}:a:0]"));
+            let (vin, ain) = if n == 1 {
+                ("[0:v:0]".to_string(), "[0:a:0]".to_string())
+            } else {
+                for i in 0..n {
+                    graph.push_str(&format!("[{i}:v:0]"));
+                    if audio {
+                        graph.push_str(&format!("[{i}:a:0]"));
+                    }
                 }
+                graph.push_str(&format!("concat=n={n}:v=1:a={}[vj]", u8::from(audio)));
+                if audio {
+                    graph.push_str("[aj]");
+                }
+                graph.push(';');
+                ("[vj]".to_string(), "[aj]".to_string())
+            };
+            let mut vf: Vec<String> = Vec::new();
+            if let Some(c) = crop {
+                vf.push(c.filter());
             }
-            graph.push_str(&format!("concat=n={n}:v=1:a={}[v]", u8::from(audio)));
+            if sped {
+                vf.push(format!("setpts=PTS/{speed:.4}"));
+            }
+            // The frames come out of the decoder upright, but a phone clip's "rotate" tag
+            // rides along through the graph and would turn the edit sideways: drop it.
+            vf.push("sidedata=delete:type=DISPLAYMATRIX".into());
+            graph.push_str(&format!("{vin}{}[v]", vf.join(",")));
             if audio {
-                graph.push_str("[a]");
+                let af = if sped { atempo(speed) } else { "anull".into() };
+                graph.push_str(&format!(";{ain}{af}[a]"));
             }
             cmd.args(["-filter_complex", &graph, "-map", "[v]"]);
             if audio {
@@ -117,6 +188,7 @@ pub fn cut_video(ff: &Ffmpeg, src: &Path, keep: &[(i64, i64)], mute: bool, dst: 
             }
         }
         cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p"]);
+        cmd.args(["-metadata:s:v:0", "rotate=0"]);
         if let Some((max, buf)) = &cap {
             cmd.args(["-maxrate", max, "-bufsize", buf]);
         }
@@ -139,7 +211,7 @@ pub fn cut_video(ff: &Ffmpeg, src: &Path, keep: &[(i64, i64)], mute: bool, dst: 
         if let Some(out) = child.stdout.take() {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<i64>().ok()) {
-                    progress(((us / 1000) as f32 / total_ms as f32).clamp(0.0, 0.99));
+                    progress(((us as f64 / 1000.0) / total_ms).clamp(0.0, 0.99) as f32);
                 }
             }
         }
@@ -228,8 +300,12 @@ mod tests {
     }
 
     #[test]
-    fn parts_are_sorted_clamped_and_joined() {
-        assert_eq!(clean_parts(&[(5000, 7000), (-10, 1000), (990, 2000), (9000, 99_000), (3000, 3010)], 10_000), vec![(0, 2000), (5000, 7000), (9000, 10_000)]);
+    fn clips_keep_their_play_order() {
+        // Play order is kept, footage may repeat, and a clip that carries on is joined.
+        assert_eq!(
+            clean_parts(&[(5000, 7000), (-10, 1000), (1000, 2000), (9000, 99_000), (3000, 3010), (1500, 2500)], 10_000),
+            vec![(5000, 7000), (0, 2000), (9000, 10_000), (1500, 2500)]
+        );
         assert!(clean_parts(&[(100, 120)], 10_000).is_empty());
     }
 
@@ -245,7 +321,7 @@ mod tests {
         // Two parts joined: 2 s + 2 s, with sound.
         let out = dir.path().join("cut.mp4");
         let mut seen = Vec::new();
-        cut_video(&ff, &src, &[(6000, 8000), (1000, 3000)], false, &out, |p| seen.push(p)).unwrap();
+        cut_video(&ff, &src, &Edit { keep: vec![(6000, 8000), (1000, 3000)], mute: false, crop: None, speed: 1.0 }, &out, |p| seen.push(p)).unwrap();
         let d = probe_video(&ff, &out).unwrap().duration_ms.unwrap();
         assert!((3900..=4150).contains(&d), "joined length {d} ms");
         assert!(has_audio(&ff, &out).unwrap());
@@ -254,15 +330,107 @@ mod tests {
 
         // A trim without the sound.
         let out = dir.path().join("trim.mp4");
-        cut_video(&ff, &src, &[(2500, 7500)], true, &out, |_| {}).unwrap();
+        cut_video(&ff, &src, &Edit { keep: vec![(2500, 7500)], mute: true, crop: None, speed: 1.0 }, &out, |_| {}).unwrap();
         let d = probe_video(&ff, &out).unwrap().duration_ms.unwrap();
         assert!((4900..=5100).contains(&d), "trimmed length {d} ms");
         assert!(!has_audio(&ff, &out).unwrap());
 
         // Nothing kept is an error, and leaves no file behind.
         let out = dir.path().join("none.mp4");
-        assert!(cut_video(&ff, &src, &[(20_000, 30_000)], false, &out, |_| {}).is_err());
+        assert!(cut_video(&ff, &src, &Edit { keep: vec![(20_000, 30_000)], mute: false, crop: None, speed: 1.0 }, &out, |_| {}).is_err());
         assert!(!out.exists());
+    }
+
+    #[test]
+    fn crops_one_part_or_joined_parts() {
+        let Some(ff) = ffmpeg() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let src = sample(&ff, dir.path());
+        let size = |p: &Path| {
+            let i = probe_video(&ff, p).unwrap();
+            (i.width.unwrap(), i.height.unwrap())
+        };
+
+        let out = dir.path().join("one.mp4");
+        cut_video(&ff, &src, &Edit { keep: vec![(0, 2000)], mute: false, crop: Some(Crop { x: 101, y: 51, w: 201, h: 99 }), speed: 1.0 }, &out, |_| {}).unwrap();
+        assert_eq!(size(&out), (200, 98), "even sizes");
+
+        let out = dir.path().join("two.mp4");
+        cut_video(&ff, &src, &Edit { keep: vec![(0, 1000), (5000, 6000)], mute: false, crop: Some(Crop { x: 0, y: 0, w: 360, h: 360 }), speed: 1.0 }, &out, |_| {}).unwrap();
+        assert_eq!(size(&out), (360, 360));
+        assert!(has_audio(&ff, &out).unwrap());
+
+        // A box past the edge is pulled back inside the picture.
+        let out = dir.path().join("edge.mp4");
+        cut_video(&ff, &src, &Edit { keep: vec![(0, 1000)], mute: true, crop: Some(Crop { x: 600, y: 300, w: 900, h: 100 }), speed: 1.0 }, &out, |_| {}).unwrap();
+        assert_eq!(size(&out), (640, 100));
+    }
+
+    #[test]
+    fn rotated_phone_videos_come_out_upright() {
+        let Some(ff) = ffmpeg() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let flat = sample(&ff, dir.path());
+        // The same 640x360 frames, tagged to show turned a quarter (360x640), like a phone clip.
+        let src = dir.path().join("phone.mp4");
+        let ok = command(&ff.ffmpeg)
+            .args(["-v", "error", "-y", "-display_rotation", "90", "-i"])
+            .arg(&flat)
+            .args(["-c", "copy"])
+            .arg(&src)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let shown = |p: &Path| {
+            let out = command(&ff.ffprobe)
+                .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:stream_side_data=rotation", "-of", "csv=p=0"])
+                .arg(p)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches(",").to_string()
+        };
+        assert!(shown(&src).ends_with("90"), "sample is tagged: {}", shown(&src));
+        for (name, edit) in [
+            ("joined.mp4", Edit { keep: vec![(0, 1000), (3000, 4000)], mute: false, crop: None, speed: 1.0 }),
+            ("cropped.mp4", Edit { keep: vec![(0, 1000)], mute: false, crop: Some(Crop { x: 0, y: 0, w: 360, h: 320 }), speed: 1.0 }),
+            ("fast.mp4", Edit { keep: vec![(0, 2000)], mute: true, crop: None, speed: 2.0 }),
+            ("trimmed.mp4", Edit { keep: vec![(1000, 2000)], mute: false, crop: None, speed: 1.0 }),
+        ] {
+            let out = dir.path().join(name);
+            cut_video(&ff, &src, &edit, &out, |_| {}).unwrap();
+            let want = if name == "cropped.mp4" { "360,320" } else { "360,640" };
+            assert_eq!(shown(&out), want, "{name} should be upright with no rotate tag");
+        }
+    }
+
+    #[test]
+    fn speeds_up_and_slows_down_with_the_sound() {
+        let Some(ff) = ffmpeg() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let src = sample(&ff, dir.path());
+        let len = |p: &Path| probe_video(&ff, p).unwrap().duration_ms.unwrap();
+
+        let out = dir.path().join("fast.mp4");
+        cut_video(&ff, &src, &Edit { keep: vec![(0, 4000), (6000, 8000)], mute: false, crop: None, speed: 2.0 }, &out, |_| {}).unwrap();
+        assert!((2900..=3150).contains(&len(&out)), "6 s at 2x: {} ms", len(&out));
+        assert!(has_audio(&ff, &out).unwrap());
+
+        let out = dir.path().join("slow.mp4");
+        cut_video(&ff, &src, &Edit { keep: vec![(0, 2000)], mute: false, crop: None, speed: 0.5 }, &out, |_| {}).unwrap();
+        assert!((3900..=4150).contains(&len(&out)), "2 s at 0.5x: {} ms", len(&out));
+
+        // Clips may repeat footage, in any order.
+        let out = dir.path().join("again.mp4");
+        cut_video(&ff, &src, &Edit { keep: vec![(5000, 6000), (0, 1000), (5000, 6000)], mute: false, crop: None, speed: 1.0 }, &out, |_| {}).unwrap();
+        assert!((2900..=3150).contains(&len(&out)), "three 1 s clips: {} ms", len(&out));
+        assert_eq!(atempo(4.0), "atempo=2,atempo=2.0000");
     }
 
     #[test]
