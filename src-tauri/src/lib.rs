@@ -149,6 +149,8 @@ pub fn run() {
             commands::restore_items,
             commands::empty_trash,
             commands::copy_for_discord,
+            commands::edit_video,
+            commands::video_strip,
             commands::discord_copy_limit,
             commands::set_discord_copy_limit,
             commands::create_text_item,

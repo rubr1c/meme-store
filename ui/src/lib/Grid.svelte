@@ -197,6 +197,9 @@
             ...(!many && store.tooBigForDiscord(it)
               ? [{ label: `Copy for Discord (shrink to ${store.discordMb} MB)`, icon: "discord", action: () => actions.copyForDiscord(it.id) }]
               : []),
+            ...(!many && it.kind === "video" && store.view !== "trash"
+              ? [{ label: "Edit video…", icon: "scissors", hint: "E", action: () => { store.editId = it.id; } }]
+              : []),
           ]),
       { separator: true },
       { label: "Move to folder…", icon: "folder", hint: "M", action: () => actions.openPicker("move", ids) },

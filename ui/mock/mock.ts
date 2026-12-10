@@ -1,6 +1,7 @@
 // Dev-only harness: open http://localhost:1420/mock/ in a normal browser to work on the UI
 // without the Rust backend. Not part of the production build.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
 
 type Item = {
   id: number; kind: string; ext: string; width: number | null; height: number | null; duration_ms: number | null;
@@ -320,6 +321,20 @@ mockIPC(
       case "copy_image":
       case "open_library_folder":
         return null;
+      case "video_strip":
+        return A + "test-clip.jpg";
+      case "edit_video": {
+        const src = items.find((i) => i.id === args.id)!;
+        for (let p = 0; p <= 1; p += 0.1) {
+          await new Promise((r) => setTimeout(r, 120));
+          emit("edit-progress", { id: args.id, progress: Math.min(1, p) });
+        }
+        const id = Math.max(...items.map((i) => i.id)) + 1;
+        const ms = args.keep.reduce((s: number, [a, b]: [number, number]) => s + b - a, 0);
+        items.push({ ...src, id, source_name: src.source_name.replace(/\.\w+$/, "") + " (edited).mp4", duration_ms: ms, folders: [...src.folders], tags: src.tags.map((t) => ({ ...t })), size: Math.round(src.size * 0.5) });
+        if (args.replace) trashed.set(args.id, Date.now());
+        return { id, replaced: args.replace };
+      }
       case "copy_for_discord": {
         const it = items.find((i) => i.id === args.id)!;
         await new Promise((r) => setTimeout(r, 900));

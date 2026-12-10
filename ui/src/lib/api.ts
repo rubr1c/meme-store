@@ -116,6 +116,9 @@ export const api = {
   restoreItems: (ids: number[]) => invoke<number>("restore_items", { ids }),
   emptyTrash: () => invoke<number>("empty_trash"),
   /** Copy so it fits Discord's limit: the file, or a shrunk copy of it. */
+  editVideo: (id: number, keep: [number, number][], mute: boolean, replace: boolean) =>
+    invoke<{ id: number; replaced: boolean }>("edit_video", { id, keep, mute, replace }),
+  videoStrip: (id: number) => invoke<string | null>("video_strip", { id }),
   copyForDiscord: (id: number) => invoke<{ shrunk: boolean; size: number; original: number; limit_mb: number }>("copy_for_discord", { id }),
   discordCopyLimit: () => invoke<number>("discord_copy_limit"),
   setDiscordCopyLimit: (mb: number) => invoke<number>("set_discord_copy_limit", { mb }),

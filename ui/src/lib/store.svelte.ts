@@ -57,6 +57,8 @@ class AppStore {
   discordMb = $state(10);
   /** Tag mode (one meme at a time) is open. */
   tagMode = $state(false);
+  /** The video open in the editor. */
+  editId = $state<number | null>(null);
   /** Memes whose tags are being edited in the tag dialog (T). */
   tagIds = $state<number[] | null>(null);
 
@@ -208,7 +210,7 @@ class AppStore {
    */
   async backgroundRefresh() {
     this.refreshSidebarSoon();
-    const busy = this.scrolled || this.selected.size > 0 || this.picking || this.viewerId != null || this.tagIds != null || this.tagMode;
+    const busy = this.scrolled || this.selected.size > 0 || this.picking || this.viewerId != null || this.tagIds != null || this.tagMode || this.editId != null;
     if (!busy) return this.search();
     const probe = Math.min(60, this.items.length);
     try {

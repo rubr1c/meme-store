@@ -702,7 +702,6 @@ impl Library {
         Ok(counts.into_iter().collect())
     }
 
-    /// Delete items from the library (their stored copies and thumbnails too).
     /// Move memes to the trash. They keep their folders, tags and Discord copy, so
     /// restoring brings everything back. Returns how many were moved.
     pub fn trash_items(&self, ids: &[i64]) -> Result<usize> {
@@ -741,6 +740,48 @@ impl Library {
         }
         tx.commit()?;
         Ok(n)
+    }
+
+    /// An edited copy (`to`) of a meme (`from`) gets its folders, tags, title, note and favourite.
+    /// With `replace` it takes the original's place as well (when it was added, how often it was
+    /// used) and the original goes to the trash, so restoring it undoes the edit.
+    pub fn adopt_details(&self, from: i64, to: i64, replace: bool) -> Result<()> {
+        if from == to {
+            bail!("the edit came out the same as the original");
+        }
+        {
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            let now = now_ms();
+            tx.execute(
+                "INSERT OR IGNORE INTO item_folders(item_id, folder_id, added_at) SELECT ?1, folder_id, ?3 FROM item_folders WHERE item_id = ?2",
+                params![to, from, now],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO item_tags(item_id, tag_id, source) SELECT ?1, tag_id, source FROM item_tags WHERE item_id = ?2",
+                params![to, from],
+            )?;
+            let n = tx.execute(
+                "UPDATE items SET (favorite, title, note) = (SELECT favorite, title, note FROM items WHERE id = ?2) WHERE id = ?1",
+                params![to, from],
+            )?;
+            if n == 0 {
+                bail!("that meme no longer exists");
+            }
+            if replace {
+                tx.execute(
+                    "UPDATE items SET (created_at, added_at, last_used_at, use_count) =
+                       (SELECT created_at, added_at, last_used_at, use_count FROM items WHERE id = ?2) WHERE id = ?1",
+                    params![to, from],
+                )?;
+            }
+            fts::reindex_item(&tx, to)?;
+            tx.commit()?;
+        }
+        if replace {
+            self.trash_items(&[from])?;
+        }
+        Ok(())
     }
 
     /// Memes in the trash, oldest first; `before` limits it to ones trashed before then.
@@ -1290,6 +1331,42 @@ mod tests {
         lib.delete_folder(chan).unwrap();
         assert_eq!(lib.get_item(a).unwrap().folders.iter().map(|f| f.id).collect::<Vec<_>>(), vec![discord]);
         assert_eq!(lib.list_folders().unwrap().iter().find(|f| f.id == discord).unwrap().count, 1);
+    }
+
+    #[test]
+    fn edited_copies_take_over_the_details() {
+        let (_dir, lib) = lib();
+        let f = lib.create_folder("Clips", None).unwrap();
+        let g = lib.create_folder("Best", None).unwrap();
+        let a = lib.add_text("Funny", "the original", Some(f), &["cat".into(), "loud".into()]).unwrap();
+        lib.add_to_folders(&[a], &[g]).unwrap();
+        lib.set_favorite(&[a], true).unwrap();
+        lib.update_item(a, &ItemPatch { note: Some("from x.com".into()), ..Default::default() }).unwrap();
+        lib.mark_used(&[a]).unwrap();
+        lib.mark_used(&[a]).unwrap();
+        lib.conn().execute("UPDATE items SET added_at = 5, created_at = 4 WHERE id = ?1", [a]).unwrap();
+
+        // Saved as a copy: same folders, tags, title, note, favourite; the original stays.
+        let copy = lib.add_text("", "a copy", None, &[]).unwrap();
+        lib.adopt_details(a, copy, false).unwrap();
+        let c = lib.get_item(copy).unwrap();
+        assert_eq!((c.folders.len(), c.tags.len(), c.summary.favorite), (2, 2, true));
+        assert_eq!((c.summary.title.as_str(), c.note.as_str()), ("Funny", "from x.com"));
+        assert!(!lib.is_trashed(a).unwrap());
+        assert!(q(&lib, "is:recent").contains(&a) && !q(&lib, "is:recent").contains(&copy));
+
+        // Saved over it: the edit takes its place and the original goes to the trash.
+        let edit = lib.add_text("", "the edit", None, &[]).unwrap();
+        lib.adopt_details(a, edit, true).unwrap();
+        assert!(lib.is_trashed(a).unwrap());
+        let (added, used): (i64, i64) =
+            lib.conn().query_row("SELECT added_at, use_count FROM items WHERE id = ?1", [edit], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((added, used), (5, 2));
+        assert_eq!(q(&lib, "is:recent"), vec![edit]);
+        let mut tagged = q(&lib, "loud");
+        tagged.sort();
+        assert_eq!(tagged, vec![copy, edit], "the tag search finds both, not the trashed original");
+        assert!(lib.adopt_details(edit, edit, true).is_err());
     }
 
     #[test]

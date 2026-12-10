@@ -5,6 +5,7 @@ use image::{DynamicImage, GenericImageView, ImageReader, Rgb, RgbImage};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub mod edit;
 pub mod shrink;
 
 pub const THUMB_SIZE: u32 = 512;

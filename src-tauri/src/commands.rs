@@ -601,3 +601,79 @@ pub async fn set_discord_copy_limit(state: State<'_, AppState>, mb: u64) -> CmdR
     state.lib.set_setting(KEY_DISCORD_COPY_MB, &mb.to_string())?;
     Ok(mb)
 }
+
+// ------------------------------------------------------------------ video editing
+
+#[derive(Serialize)]
+pub struct EditResult {
+    /// The edited meme.
+    pub id: i64,
+    /// The original went to the trash (restore it to undo).
+    pub replaced: bool,
+}
+
+/// Cut a video meme down to the `keep` parts (ms) and save it as a new meme with the original's
+/// folders and tags. With `replace` the original goes to the trash. The new file uploads to
+/// the vault like any new meme. Emits `edit-progress` {id, progress} while ffmpeg works.
+#[tauri::command]
+pub async fn edit_video(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    keep: Vec<(i64, i64)>,
+    mute: bool,
+    replace: bool,
+) -> CmdResult<EditResult> {
+    use tauri::Emitter;
+    let (path, kind) = state.lib.media_path(id)?.ok_or_else(|| CmdError("this meme's file is missing".into()))?;
+    if kind != Kind::Video {
+        return Err(CmdError("only videos can be edited".into()));
+    }
+    let ff = state.ffmpeg.clone().ok_or_else(|| CmdError("ffmpeg is needed to edit videos".into()))?;
+    let item = state.lib.get_item(id)?;
+    let tmp = state.lib.storage.tmp_path(&format!("edit-{id}-{}.mp4", now_ms()));
+    let emit = app.clone();
+    let out = tmp.clone();
+    let rendered = tokio::task::spawn_blocking(move || {
+        let mut last = -1.0f32;
+        meme_media::edit::cut_video(&ff, &path, &keep, mute, &out, |p| {
+            if p - last >= 0.02 || p >= 1.0 {
+                last = p;
+                let _ = emit.emit("edit-progress", serde_json::json!({ "id": id, "progress": p }));
+            }
+        })
+    })
+    .await
+    .map_err(|e| CmdError(e.to_string()))?;
+    if let Err(e) = rendered {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    let stored = state.lib.storage.ingest_tmp(&tmp)?;
+    let base = if item.summary.source_name.trim().is_empty() { item.summary.title.clone() } else { item.summary.source_name.clone() };
+    let stem = std::path::Path::new(&base).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = stem.trim_end_matches(" (edited)").trim().to_string();
+    let name = format!("{} (edited).mp4", if stem.is_empty() { "video" } else { &stem });
+    let added = state.lib.register_stored(&stored, &meme_core::library::AddOptions { source_name: Some(name), ..Default::default() })?;
+    state.lib.adopt_details(id, added.item_id, replace)?;
+    crate::discord::queue_uploads_if_on(&state.lib);
+    state.jobs_notify.notify_waiters();
+    Ok(EditResult { id: added.item_id, replaced: replace })
+}
+
+/// A strip of small frames across a video for the editor's timeline (made once, then cached).
+#[tauri::command]
+pub async fn video_strip(state: State<'_, AppState>, id: i64) -> CmdResult<Option<String>> {
+    let Some(ff) = state.ffmpeg.clone() else { return Ok(None) };
+    let Some(info) = state.lib.media_info(id)? else { return Ok(None) };
+    let (Some(hash), Some((path, Kind::Video))) = (info.hash.clone(), state.lib.media_path(id)?) else { return Ok(None) };
+    let dst = state.lib.storage.root().join("cache").join("strips").join(format!("{}.jpg", &hash[..hash.len().min(16)]));
+    if !dst.is_file() {
+        let Some(duration) = info.duration_ms.filter(|d| *d > 0) else { return Ok(None) };
+        let out = dst.clone();
+        tokio::task::spawn_blocking(move || meme_media::edit::filmstrip(&ff, &path, duration, 16, 96, 54, &out))
+            .await
+            .map_err(|e| CmdError(e.to_string()))??;
+    }
+    Ok(Some(dst.to_string_lossy().into_owned()))
+}

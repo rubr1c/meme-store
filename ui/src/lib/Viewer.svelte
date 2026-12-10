@@ -149,6 +149,7 @@
     else if (k === "l" && !ctrl && item) actions.copyDiscordLinks([item.id]);
     else if (k === "i" && !ctrl) toggleInfo();
     else if (k === "t" && !ctrl && item) actions.addTags([item.id]);
+    else if (k === "e" && !ctrl && item?.kind === "video" && store.view !== "trash") openEditor();
     else if ((e.key === "+" || e.key === "=") && !ctrl) zoomTo(scale * 1.25);
     else if (e.key === "-" && !ctrl) zoomTo(scale / 1.25);
     else if (e.key === "0" && !ctrl) zoomTo(1);
@@ -162,6 +163,12 @@
     e.stopPropagation();
   }
 
+  function openEditor() {
+    if (!item) return;
+    video?.pause();
+    store.editId = item.id;
+  }
+
   function copyPicture() {
     if (!item) return;
     if (item.kind === "video" && video) actions.copyFrame(item.id, video.currentTime * 1000);
@@ -169,7 +176,7 @@
   }
 </script>
 
-<svelte:window onkeydowncapture={(e) => !store.tagIds && onKey(e)} />
+<svelte:window onkeydowncapture={(e) => !store.tagIds && store.editId == null && onKey(e)} />
 
 {#if item}
   <div class="viewer" class:info={showInfo} role="presentation" onpointerdown={(e) => e.target === e.currentTarget && (store.viewerId = null)}>
@@ -189,6 +196,9 @@
         <button onclick={copyPicture} title={item.kind === "video" ? "Copy this frame as a picture (Ctrl+Shift+C)" : "Copy as a picture, for apps that don't take files (Ctrl+Shift+C)"}>
           <Icon name="image" />{item.kind === "video" ? "Copy frame" : "Copy picture"}
         </button>
+        {#if item.kind === "video" && store.view !== "trash"}
+          <button onclick={openEditor} title="Trim, cut out parts or remove the sound (E)"><Icon name="scissors" />Edit</button>
+        {/if}
       {/if}
       <button class="icon" class:fav={item.favorite} onclick={() => actions.toggleFavorite([item.id])} title="Favorite (F)"><Icon name="star" fill={item.favorite} /></button>
       <button class="icon" class:on={showInfo} onclick={toggleInfo} title="Text, tags and folders (I)"><Icon name="text" /></button>

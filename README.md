@@ -34,6 +34,7 @@ The library lives in `%APPDATA%\com.memestore.desktop\library` (shared by dev an
 - **Trash**: `Del` (or *Move to trash*) puts memes in the *Trash* (sidebar, under Tidy up) with Undo; they keep their folders, tags and Discord copy, so *Restore* brings everything back. In the Trash, `Del` / *Delete for good* removes them for good, *Empty trash* removes all of them, and anything left there goes by itself after 30 days. Adding the same file again takes it out of the trash. Duplicates you don't keep go to the trash too.
 - **Tag mode** (`Shift+T`, or *Tag one by one* above the grid): goes through the memes shown (for example *No tags*) one at a time, big, with the tag box ready. Type a tag and `Enter`; `Enter` on an empty box goes to the next meme; `←`/`→` move. Chips offer your tags that appear in the meme's text, the tags you just used, and your most used tags; nothing is tagged without you clicking or typing it.
 - **Copy for Discord**: Discord takes files up to 10 MB without Nitro (change it in Settings). For bigger memes the right-click menu and the viewer offer *Copy for Discord*, which makes a smaller copy that fits (videos re-encoded at the bitrate that fits, GIFs with fewer colors/frames, big pictures as JPEG) and copies that; the original stays as it is and the small copy is kept for next time. `Ctrl+C` on a too-big file offers it too.
+- **Edit videos** (`E`, *Edit* in the viewer, or *Edit video…* in the right-click menu): trim the start and end (drag the yellow grips, or `I` / `O` at the playhead), split at the playhead (`S`) and cut parts out (`Del`), or remove the sound (`M`). Playback skips the cut parts so you see the result before saving. *Save* (`Ctrl+S`) replaces the meme: the edit keeps its folders, tags, title, note and place, and the original goes to the trash (Undo, or restore it from there). *Save as new* (`Ctrl+Shift+S`) keeps both. Saving takes a few seconds (only the kept parts are decoded; the result is never more bits per second than the original) and the edit uploads to the Discord vault like any new meme.
 - **Watch folders** (Settings): pick folders such as Downloads or a screenshot folder; memes saved there later are added by themselves (into a library folder you choose) and uploaded to the vault like any new meme. Files already there when you start watching are left alone, and half-downloaded files are skipped until they are finished.
 - **Keys**:
 
@@ -52,6 +53,7 @@ The library lives in `%APPDATA%\com.memestore.desktop\library` (shared by dev an
   | `Enter` | Open viewer |
   | `Del` | Move to trash (in the Trash: delete for good) |
   | `Shift+T` | Tag mode |
+  | `E` | Edit a video (trim, cut, sound) |
   | `/` | Search |
   | `Ctrl+Shift+C` | Copy as a picture (for apps that don't take files; also in the right-click menu) |
   | `Ctrl+,` | Settings |

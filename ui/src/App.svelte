@@ -21,6 +21,7 @@
   import LocationBar from "./lib/LocationBar.svelte";
   import TagDialog from "./lib/TagDialog.svelte";
   import TagMode from "./lib/TagMode.svelte";
+  import VideoEditor from "./lib/VideoEditor.svelte";
   import SettingsDialog from "./lib/SettingsDialog.svelte";
   import ShortcutsDialog from "./lib/ShortcutsDialog.svelte";
 
@@ -213,7 +214,7 @@
       return;
     }
     // Dialogs handle their own keys.
-    if (store.viewerId != null || store.picker || store.duplicatesOpen || store.tagIds || store.tagMode || store.showSettings || store.showShortcuts) return;
+    if (store.viewerId != null || store.editId != null || store.picker || store.duplicatesOpen || store.tagIds || store.tagMode || store.showSettings || store.showShortcuts) return;
     if (e.key === "?" || (e.key === "/" && e.shiftKey)) {
       e.preventDefault();
       store.showShortcuts = true;
@@ -248,6 +249,11 @@
       actions.remove(ids);
     } else if (e.key.toLowerCase() === "f" && !ctrl && ids.length) {
       actions.toggleFavorite(ids);
+    } else if (e.key.toLowerCase() === "e" && !ctrl && !e.shiftKey && ids.length === 1 && store.view !== "trash") {
+      const it = store.items[store.indexOf(ids[0])];
+      if (it?.kind !== "video") return;
+      e.preventDefault();
+      store.editId = it.id;
     } else if (e.key === "T" && e.shiftKey && !ctrl && store.items.length && store.view !== "trash") {
       e.preventDefault();
       store.tagMode = true;
@@ -325,6 +331,9 @@
 {/if}
 {#if store.picker}
   <FolderPicker />
+{/if}
+{#if store.editId != null}
+  {#key store.editId}<VideoEditor id={store.editId} />{/key}
 {/if}
 {#if store.tagMode}
   <TagMode />
