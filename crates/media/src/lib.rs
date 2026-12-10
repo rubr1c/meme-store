@@ -5,7 +5,7 @@ use image::{DynamicImage, GenericImageView, ImageReader, Rgb, RgbImage};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const THUMB_SIZE: u32 = 384;
+pub const THUMB_SIZE: u32 = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKind {

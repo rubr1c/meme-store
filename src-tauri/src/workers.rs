@@ -12,10 +12,20 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Notify;
 
+/// With nothing queued, workers still look every this often (in case a wake-up was missed).
+const IDLE_CHECK_MS: i64 = 30_000;
+
+/// A meme changed in the background (new thumbnail, text read, now on Discord): the grid
+/// updates that one tile instead of reloading.
 #[derive(Clone, Serialize)]
-struct ItemUpdated {
-    id: i64,
-    thumb_path: Option<String>,
+pub struct ItemUpdated {
+    pub id: i64,
+    pub summary: Option<meme_core::ItemSummary>,
+}
+
+pub fn emit_item_updated(app: &AppHandle, lib: &Library, id: i64) {
+    let summary = lib.summaries(&[id]).ok().and_then(|mut v| v.pop());
+    let _ = app.emit("item-updated", ItemUpdated { id, summary });
 }
 
 pub fn spawn_all(app: AppHandle, state: &AppState) {
@@ -64,10 +74,14 @@ struct Ctx {
 impl Ctx {
     async fn run_loop(self, kind: &'static str) {
         loop {
+            // Listen before looking, so a job queued between the look and the wait still wakes us.
+            let woken = self.notify.notified();
+            tokio::pin!(woken);
+            woken.as_mut().enable();
             let claimed = jobs::claim(&self.lib.conn(), kind);
             match claimed {
                 Ok(Some(job)) => self.handle(job).await,
-                Ok(None) => self.wait_for_work(kind).await,
+                Ok(None) => self.wait_for_work(kind, woken).await,
                 Err(e) => {
                     tracing::error!("claiming {kind} job: {e:#}");
                     tokio::time::sleep(Duration::from_secs(5)).await;
@@ -76,10 +90,12 @@ impl Ctx {
         }
     }
 
-    async fn wait_for_work(&self, kind: &str) {
-        let due = jobs::next_due_in(&self.lib.conn(), kind).ok().flatten().unwrap_or(2_000).clamp(50, 2_000);
+    /// Sleep until the next job of this kind is due, or until new work is queued. With
+    /// nothing queued it only wakes now and then as a safety net (no busy polling).
+    async fn wait_for_work(&self, kind: &str, woken: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>) {
+        let due = jobs::next_due_in(&self.lib.read(), kind).ok().flatten().unwrap_or(IDLE_CHECK_MS).clamp(50, IDLE_CHECK_MS);
         tokio::select! {
-            _ = self.notify.notified() => {}
+            _ = woken => {}
             _ = tokio::time::sleep(Duration::from_millis(due as u64)) => {}
         }
     }
@@ -109,12 +125,12 @@ impl Ctx {
 
     async fn thumb(&self, job: &Job) -> Result<(), Failure> {
         let Some(id) = job.item_id else { return Ok(()) };
-        let item = match self.lib.get_item(id) {
-            Ok(i) => i,
-            Err(_) => return Ok(()), // item was deleted
+        let item = match self.lib.media_info(id) {
+            Ok(Some(i)) => i,
+            _ => return Ok(()), // item was deleted
         };
-        let (Some(hash), Some(media)) = (item.hash.clone(), item.summary.media_path.clone()) else { return Ok(()) };
-        let kind = match item.summary.kind {
+        let (Some(hash), Some(media)) = (item.hash.clone(), item.media_path.clone()) else { return Ok(()) };
+        let kind = match item.kind {
             Kind::Image => MediaKind::Image,
             Kind::Gif => MediaKind::Gif,
             Kind::Video => MediaKind::Video,
@@ -141,17 +157,11 @@ impl Ctx {
 
         let (w, h, duration, phash) = res.map_err(|e| Failure::Retry { error: format!("{e:#}"), after_ms: None })?;
         let dims = |v: u32| if v > 0 { Some(v as i64) } else { None };
-        let db = || -> anyhow::Result<()> {
-            self.lib.mark_thumb(id, true)?;
-            self.lib.set_media_info(id, dims(w), dims(h), duration)?;
-            self.lib.set_phash(id, phash)?;
-            Ok(())
-        };
-        db().map_err(|e| Failure::Retry { error: format!("{e:#}"), after_ms: None })?;
-        let _ = self.app.emit(
-            "item-updated",
-            ItemUpdated { id, thumb_path: Some(thumb.to_string_lossy().into_owned()) },
-        );
+        let _ = thumb;
+        self.lib
+            .set_thumb_info(id, dims(w), dims(h), duration, phash)
+            .map_err(|e| Failure::Retry { error: format!("{e:#}"), after_ms: None })?;
+        emit_item_updated(&self.app, &self.lib, id);
         Ok(())
     }
 }
@@ -162,15 +172,15 @@ impl Ctx {
         let Some(engine) = self.ocr.clone() else {
             return Err(Failure::Permanent { error: "no OCR engine available (add English in Windows language settings)".into() });
         };
-        let item = match self.lib.get_item(id) {
-            Ok(i) => i,
-            Err(_) => return Ok(()),
+        let item = match self.lib.media_info(id) {
+            Ok(Some(i)) => i,
+            _ => return Ok(()),
         };
-        let Some(media) = item.summary.media_path.clone() else { return Ok(()) };
-        let kind = item.summary.kind;
+        let Some(media) = item.media_path.clone() else { return Ok(()) };
+        let kind = item.kind;
         let ff = self.ffmpeg.clone();
         let tmp_dir = self.lib.storage.tmp_path("");
-        let duration = item.summary.duration_ms;
+        let duration = item.duration_ms;
 
         let text = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
             let media = std::path::PathBuf::from(media);
@@ -198,7 +208,7 @@ impl Ctx {
         self.lib
             .set_ocr(id, &text, engine_name, None)
             .map_err(|e| Failure::Retry { error: format!("{e:#}"), after_ms: None })?;
-        let _ = self.app.emit("item-updated", ItemUpdated { id, thumb_path: item.summary.thumb_path });
+        emit_item_updated(&self.app, &self.lib, id);
         Ok(())
     }
 }
@@ -243,8 +253,10 @@ impl Ctx {
         let client = client.with_upload_progress(progress.clone());
         let name = self
             .lib
-            .get_item(id)
-            .map(|i| if i.summary.title.trim().is_empty() { i.summary.source_name } else { i.summary.title })
+            .summaries(&[id])
+            .ok()
+            .and_then(|mut v| v.pop())
+            .map(|i| if i.title.trim().is_empty() { i.source_name } else { i.title })
             .unwrap_or_default();
         let (app, p, shown_name) = (self.app.clone(), progress.clone(), name.clone());
         let ticker = tauri::async_runtime::spawn(async move {
@@ -264,7 +276,8 @@ impl Ctx {
         let _ = ticker.await;
         let _ = self.app.emit("upload-progress", UploadShown { id, name, sent: 0, total: 0, active: false });
         result?;
-        let _ = self.app.emit("library-changed", ());
+        // Only this meme changed (it now has a Discord copy): update its tile, no reload.
+        emit_item_updated(&self.app, &self.lib, id);
         Ok(())
     }
 }

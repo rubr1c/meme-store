@@ -4,6 +4,7 @@ mod discord;
 mod import;
 mod picker;
 mod tray;
+mod watch;
 mod state;
 mod workers;
 
@@ -57,6 +58,12 @@ pub fn run() {
                 tracing::warn!("ffmpeg not found: video thumbnails disabled");
             }
             tracing::info!(root = %root.display(), "library opened");
+            // Thumbnails got sharper (512 px): remake the old ones once, in the background.
+            match lib.requeue_thumbs_if_size_changed(meme_media::THUMB_SIZE) {
+                Ok(n) if n > 0 => tracing::info!("remaking {n} thumbnails at {} px", meme_media::THUMB_SIZE),
+                Ok(_) => {}
+                Err(e) => tracing::error!("queueing thumbnails: {e:#}"),
+            }
             // Uploads that ran out of tries (e.g. a bad connection) get another go each start.
             match meme_core::jobs::retry_failed(&lib.conn(), Some(meme_core::jobs::UPLOAD)) {
                 Ok(n) if n > 0 => tracing::info!("retrying {n} failed uploads"),
@@ -97,6 +104,7 @@ pub fn run() {
             workers::spawn_all(app.handle().clone(), &state);
             discord::start(app.handle().clone(), &state);
             picker::setup(app.handle(), &state.lib);
+            watch::start(app.handle().clone(), &state);
             if let Err(e) = tray::setup(app.handle()) {
                 tracing::error!("tray icon: {e:#}");
             }
@@ -173,6 +181,13 @@ pub fn run() {
             commands::duplicate_groups,
             commands::mark_not_duplicates,
             commands::merge_duplicates,
+            commands::tags_for,
+            commands::copy_video_frame,
+            commands::app_version,
+            commands::open_library_folder,
+            watch::watch_list,
+            watch::watch_add,
+            watch::watch_remove,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Meme Store");

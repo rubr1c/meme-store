@@ -18,6 +18,14 @@ const MAX_DISTANCE_NO_TEXT: u32 = 4;
 /// Share of words two texts must have in common.
 const MIN_TEXT_MATCH: f64 = 0.6;
 
+/// Changes whenever something the duplicate check looks at changes: pictures (hash, shape),
+/// their text, deletions, or pairs marked "not duplicates".
+const DUP_FINGERPRINT: &str = "SELECT
+    (SELECT COUNT(*) || ':' || TOTAL(phash) || ':' || TOTAL(width) || ':' || TOTAL(height) || ':' || COALESCE(MAX(id), 0)
+       FROM items WHERE phash IS NOT NULL AND kind != 'text')
+    || '|' || (SELECT COUNT(*) || ':' || COALESCE(MAX(done_at), 0) FROM ocr)
+    || '|' || (SELECT COUNT(*) FROM not_duplicates)";
+
 struct Candidate {
     id: i64,
     video: bool,
@@ -70,8 +78,21 @@ impl Library {
     /// Groups of memes that look like the same meme, newest group first. Pairs the user marked
     /// "not duplicates" are left apart.
     pub fn duplicate_groups(&self) -> Result<Vec<Vec<i64>>> {
+        // Recomputed only when pictures, their text or the "not duplicates" list changed.
+        let key: String = self.read().query_row(DUP_FINGERPRINT, [], |r| r.get(0))?;
+        if let Some((k, groups)) = &*self.dup_cache.lock().unwrap_or_else(|e| e.into_inner()) {
+            if *k == key {
+                return Ok(groups.clone());
+            }
+        }
+        let groups = self.compute_duplicate_groups()?;
+        *self.dup_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, groups.clone()));
+        Ok(groups)
+    }
+
+    fn compute_duplicate_groups(&self) -> Result<Vec<Vec<i64>>> {
         let (mut items, apart) = {
-            let conn = self.conn();
+            let conn = self.read();
             let mut st = conn.prepare(
                 "SELECT i.id, i.kind, i.width, i.height, i.duration_ms, i.phash, COALESCE(o.text, '')
                  FROM items i LEFT JOIN ocr o ON o.item_id = i.id
@@ -111,6 +132,9 @@ impl Library {
             c.words.retain(|w| df.get(w).copied().unwrap_or(0) <= common);
         }
 
+        // The bit-distance check rules out almost every pair; keep the hashes side by side so
+        // that loop stays fast as the library grows.
+        let hashes: Vec<u64> = items.iter().map(|c| c.phash).collect();
         let mut parent: Vec<usize> = (0..items.len()).collect();
         fn root(p: &mut [usize], mut i: usize) -> usize {
             while p[i] != i {
@@ -120,9 +144,13 @@ impl Library {
             i
         }
         for i in 0..items.len() {
+            let hi = hashes[i];
             for j in i + 1..items.len() {
+                if (hi ^ hashes[j]).count_ones() > MAX_DISTANCE {
+                    continue;
+                }
                 let (a, b) = (&items[i], &items[j]);
-                if (a.phash ^ b.phash).count_ones() > MAX_DISTANCE || !same(a, b) {
+                if !same(a, b) {
                     continue;
                 }
                 if apart.contains(&(a.id.min(b.id), a.id.max(b.id))) {
@@ -147,12 +175,17 @@ impl Library {
 
     /// Remember that these memes are different, so they aren't shown as duplicates again.
     pub fn mark_not_duplicates(&self, ids: &[i64]) -> Result<()> {
-        let conn = self.conn();
-        for (n, a) in ids.iter().enumerate() {
-            for b in &ids[n + 1..] {
-                conn.execute("INSERT OR IGNORE INTO not_duplicates(a, b) VALUES (?1, ?2)", params![a.min(b), a.max(b)])?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut st = tx.prepare_cached("INSERT OR IGNORE INTO not_duplicates(a, b) VALUES (?1, ?2)")?;
+            for (n, a) in ids.iter().enumerate() {
+                for b in &ids[n + 1..] {
+                    st.execute(params![a.min(b), a.max(b)])?;
+                }
             }
         }
+        tx.commit()?;
         Ok(())
     }
 

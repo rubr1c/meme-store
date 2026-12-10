@@ -37,6 +37,22 @@ class AppStore {
   items = $state<ItemSummary[]>([]);
   total = $state(0);
   loading = $state(false);
+  /** Nothing matched exactly: these are close matches (OCR read a letter or two differently). */
+  fuzzy = $state(false);
+  /** Shuffle for "Random": kept while scrolling, so pages neither repeat nor skip memes. */
+  seed = $state(Math.floor(Math.random() * 2 ** 31));
+  /** The grid is scrolled away from the top (background changes then wait behind a button). */
+  scrolled = $state(false);
+  /** Memes added in the background while you were looking further down. */
+  pendingNew = $state(0);
+  /** The list changed in the background (without new memes, e.g. some were removed). */
+  pendingChange = $state(false);
+  /** Grid: square tiles, or rows that keep each meme's shape. */
+  layout = $state<"grid" | "rows">((localStorage.getItem("layout") as "grid" | "rows") ?? "grid");
+  showSettings = $state(false);
+  showShortcuts = $state(false);
+  /** Memes whose tags are being edited in the tag dialog (T). */
+  tagIds = $state<number[] | null>(null);
 
   selected = new SvelteSet<number>();
   anchor = $state<number | null>(null);
@@ -103,6 +119,8 @@ class AppStore {
   }
 
   #searchSeq = 0;
+  #sidebarAt = 0;
+  #sidebarTimer: ReturnType<typeof setTimeout> | undefined;
   #index = new Map<number, number>();
 
   get effectiveQuery(): string {
@@ -130,10 +148,13 @@ class AppStore {
     this.loading = true;
     const limit = keep ? Math.max(PAGE, this.items.length) : PAGE;
     try {
-      const res = await api.search({ query: this.effectiveQuery, folder_id: this.folderId, sort: this.sort, offset: 0, limit });
+      const res = await api.search({ ...this.#request(), offset: 0, limit });
       if (seq !== this.#searchSeq) return;
       this.items = res.items;
       this.total = res.total;
+      this.fuzzy = res.fuzzy;
+      this.pendingNew = 0;
+      this.pendingChange = false;
       this.#reindex();
       // Drop selections that are no longer visible.
       for (const id of [...this.selected]) if (!this.#index.has(id)) this.selected.delete(id);
@@ -150,13 +171,7 @@ class AppStore {
     const seq = this.#searchSeq;
     this.loading = true;
     try {
-      const res = await api.search({
-        query: this.effectiveQuery,
-        folder_id: this.folderId,
-        sort: this.sort,
-        offset: this.items.length,
-        limit: PAGE,
-      });
+      const res = await api.search({ ...this.#request(), offset: this.items.length, limit: PAGE });
       if (seq !== this.#searchSeq) return;
       this.items = [...this.items, ...res.items];
       this.total = res.total;
@@ -164,6 +179,60 @@ class AppStore {
     } finally {
       this.loading = false;
     }
+  }
+
+  #request() {
+    return { query: this.effectiveQuery, folder_id: this.folderId, sort: this.sort, seed: this.seed };
+  }
+
+  /** "Random" again: a new shuffle. */
+  reshuffle() {
+    this.seed = Math.floor(Math.random() * 2 ** 31);
+    this.search();
+  }
+
+  /**
+   * Something changed in the background (an import, a download). If you're at the top of the
+   * list and not in the middle of something, the list updates; otherwise a button offers the
+   * new memes, so nothing moves under the pointer.
+   */
+  async backgroundRefresh() {
+    this.refreshSidebarSoon();
+    const busy = this.scrolled || this.selected.size > 0 || this.picking || this.viewerId != null || this.tagIds != null;
+    if (!busy) return this.search();
+    const probe = Math.min(60, this.items.length);
+    try {
+      const res = await api.search({ ...this.#request(), offset: 0, limit: Math.max(1, probe) });
+      const sameTop = res.items.slice(0, probe).every((it, i) => this.items[i]?.id === it.id);
+      if (res.total > this.total) this.pendingNew = res.total - this.total;
+      else if (res.total !== this.total || !sameTop) this.pendingChange = true;
+    } catch {
+      /* the next change tries again */
+    }
+  }
+
+  /** Show what changed in the background, from the top. */
+  showPending() {
+    this.pendingNew = 0;
+    this.pendingChange = false;
+    this.search();
+    this.scrollToTop?.();
+  }
+  scrollToTop: (() => void) | null = null;
+
+  /** Refresh the sidebar, at most every 2 seconds while things keep changing. */
+  refreshSidebarSoon() {
+    if (this.#sidebarTimer) return;
+    const wait = Math.max(0, this.#sidebarAt + 2000 - Date.now());
+    this.#sidebarTimer = setTimeout(() => {
+      this.#sidebarTimer = undefined;
+      this.refreshSidebar();
+    }, wait);
+  }
+
+  setLayout(layout: "grid" | "rows") {
+    this.layout = layout;
+    localStorage.setItem("layout", layout);
   }
 
   patchItem(id: number, patch: Partial<ItemSummary>) {
@@ -176,6 +245,7 @@ class AppStore {
   }
 
   async refreshSidebar() {
+    this.#sidebarAt = Date.now();
     const [folders, tags, saved, info, jobStats] = await Promise.all([
       api.listFolders(),
       api.listTags(),
@@ -444,17 +514,18 @@ export const actions = {
     store.detailVersion++;
     if (store.view === "fav") store.search(true);
   },
-  async addTags(ids: number[]) {
-    if (!ids.length) return;
-    const v = await prompt(ids.length === 1 ? "Add tags" : `Add tags to ${ids.length} memes`, "", {
-      placeholder: "reaction, cat, funny",
-      message: "Separate tags with commas.",
-    });
-    if (!v) return;
-    const tags = v.split(",").map((t) => t.trim()).filter(Boolean);
-    await api.addTags(ids, tags);
-    toast(`Tagged ${ids.length} meme${ids.length > 1 ? "s" : ""}`, "success");
-    await store.refreshAll();
+  /** Open the tag editor (T): suggestions from your tags, changes apply right away. */
+  addTags(ids: number[]) {
+    if (ids.length) store.tagIds = [...ids];
+  },
+  async copyFrame(id: number, atMs: number) {
+    try {
+      await api.copyVideoFrame(id, Math.max(0, Math.round(atMs)));
+      toast("Frame copied as a picture", "success");
+      usedSomething();
+    } catch (e) {
+      toast(String(e), "error");
+    }
   },
   /** Move memes out of the folder being viewed (or out of every folder) into `folderId`. */
   async moveTo(ids: number[], folderId: number | null) {

@@ -59,16 +59,51 @@ impl Storage {
         result
     }
 
-    /// Move an already-downloaded temp file into the store.
+    /// Move an already-downloaded temp file into the store. The file is only read once (to hash
+    /// it) and then renamed into place, never written a second time.
     pub fn ingest_tmp(&self, tmp_file: &Path) -> Result<Stored> {
-        let file = File::open(tmp_file)?;
-        let dst_tmp = self.tmp_path(&format!("mv-{}-{}", std::process::id(), unique()));
-        let result = self.copy_hashed(BufReader::with_capacity(256 * 1024, file), &dst_tmp);
+        let result = self.move_hashed(tmp_file);
         let _ = fs::remove_file(tmp_file);
-        if result.is_err() {
-            let _ = fs::remove_file(&dst_tmp);
-        }
         result
+    }
+
+    fn move_hashed(&self, src: &Path) -> Result<Stored> {
+        let mut reader = BufReader::with_capacity(256 * 1024, File::open(src)?);
+        let mut hasher = blake3::Hasher::new();
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut head: Vec<u8> = Vec::with_capacity(8192);
+        let mut size: u64 = 0;
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            if head.len() < 8192 {
+                let take = (8192 - head.len()).min(n);
+                head.extend_from_slice(&buf[..take]);
+            }
+            hasher.update(&buf[..n]);
+            size += n as u64;
+        }
+        drop(reader);
+        let Some((kind, ext)) = detect(&head) else {
+            bail!("unsupported file type");
+        };
+        let hash = hasher.finalize().to_hex().to_string();
+        let path = self.media_path(&hash, ext);
+        if !path.exists() {
+            fs::create_dir_all(path.parent().unwrap())?;
+            if fs::rename(src, &path).is_err() && !path.exists() {
+                // Another drive (rename can't cross volumes): copy through a temp file instead.
+                let tmp = self.tmp_path(&format!("mv-{}-{}", std::process::id(), unique()));
+                let copied = fs::copy(src, &tmp).and_then(|_| fs::rename(&tmp, &path));
+                if let Err(e) = copied {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(e.into());
+                }
+            }
+        }
+        Ok(Stored { hash, ext: ext.to_string(), size: size as i64, kind, path })
     }
 
     fn copy_hashed(&self, mut reader: impl Read, tmp: &Path) -> Result<Stored> {
@@ -174,6 +209,26 @@ mod tests {
         assert_eq!(s1.ext, "png");
         assert!(s1.path.exists());
         assert!(a.exists(), "source must be untouched");
+    }
+
+    #[test]
+    fn downloads_move_into_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Storage::new(dir.path().join("lib")).unwrap();
+        let tmp = st.tmp_path("dl-1");
+        fs::write(&tmp, PNG_1X1).unwrap();
+        let s = st.ingest_tmp(&tmp).unwrap();
+        assert!(!tmp.exists(), "the download is moved, not copied");
+        assert_eq!(fs::read(&s.path).unwrap(), PNG_1X1);
+        // The same file again: the stored copy stays, the new download goes.
+        fs::write(&tmp, PNG_1X1).unwrap();
+        let again = st.ingest_tmp(&tmp).unwrap();
+        assert_eq!(again.hash, s.hash);
+        assert!(!tmp.exists());
+        // Not a meme file: refused and cleaned up.
+        fs::write(&tmp, b"hello").unwrap();
+        assert!(st.ingest_tmp(&tmp).is_err());
+        assert!(!tmp.exists());
     }
 
     #[test]

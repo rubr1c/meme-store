@@ -32,6 +32,10 @@ pub struct SearchRequest {
     #[serde(default)]
     pub offset: i64,
     pub limit: Option<i64>,
+    /// Shuffle for `Sort::Random`. The same seed gives the same order, so scrolling (which
+    /// loads more pages) neither repeats nor skips memes.
+    #[serde(default)]
+    pub seed: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -112,7 +116,11 @@ const FOLDER_TREE_BY_ID: &str = "WITH RECURSIVE sub(id) AS (SELECT id FROM folde
 const FOLDER_TREE_BY_NAME: &str = "WITH RECURSIVE sub(id) AS (SELECT id FROM folders WHERE name = ? COLLATE NOCASE UNION ALL SELECT f.id FROM folders f JOIN sub ON f.parent_id = sub.id) SELECT id FROM sub";
 
 pub fn build(req: &SearchRequest) -> Built {
-    let terms = parse(&req.query);
+    build_terms(&parse(&req.query), req)
+}
+
+/// Like [`build`], for terms that were already parsed (and maybe filtered).
+pub fn build_terms(terms: &[Term], req: &SearchRequest) -> Built {
     let mut wheres: Vec<String> = Vec::new();
     let mut params: Vec<Value> = Vec::new();
     let mut match_parts: Vec<String> = Vec::new();
@@ -124,7 +132,7 @@ pub fn build(req: &SearchRequest) -> Built {
         params.push(Value::Integer(fid));
     }
 
-    for term in &terms {
+    for term in terms {
         match term {
             Term::Text { value, negate } => {
                 let long = value.chars().count() >= 3;
@@ -228,7 +236,7 @@ pub fn build(req: &SearchRequest) -> Built {
         Sort::PostedOldest => "i.created_at ASC, i.id ASC".to_string(),
         Sort::Title => "CASE WHEN i.title = '' THEN 1 ELSE 0 END, i.title COLLATE NOCASE, i.source_name COLLATE NOCASE".to_string(),
         Sort::Largest => "i.size DESC".to_string(),
-        Sort::Random => "random()".to_string(),
+        Sort::Random => format!("seeded_rank(i.id, {}), i.id", req.seed.unwrap_or_else(crate::now_ms)),
     };
 
     Built {
@@ -240,9 +248,74 @@ pub fn build(req: &SearchRequest) -> Built {
     }
 }
 
+// ------------------------------------------------------------------ close matches
+
+/// Most mistakes allowed when a word is matched loosely: none for short words (they would
+/// match almost anything), one for most words, two for long ones.
+pub fn fuzzy_budget(word: &str) -> usize {
+    match word.chars().count() {
+        0..=3 => 0,
+        4..=7 => 1,
+        _ => 2,
+    }
+}
+
+/// Letters OCR mixes up, folded together so `C0DE` matches `code` and `l1fe` matches `life`.
+pub fn fold_for_fuzzy(s: &str) -> Vec<char> {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            '0' => 'o',
+            '1' | 'l' | '|' | '!' => 'i',
+            '5' | '$' => 's',
+            c if c.is_whitespace() => ' ',
+            c => c,
+        })
+        .collect()
+}
+
+/// Fewest edits (insert, delete, change a letter) that turn `pattern` into some part of
+/// `text`. 0 when it appears as is.
+pub fn substring_distance(pattern: &[char], text: &[char]) -> usize {
+    let m = pattern.len();
+    if m == 0 {
+        return 0;
+    }
+    // Column per text position; the match may start anywhere (top row all zeros).
+    let mut col: Vec<usize> = (0..=m).collect();
+    let mut best = m;
+    for &t in text {
+        let mut diag = col[0]; // D[i-1][j-1]
+        col[0] = 0;
+        for i in 1..=m {
+            let up = col[i]; // D[i][j-1]
+            let v = (diag + usize::from(pattern[i - 1] != t)).min(up + 1).min(col[i - 1] + 1);
+            diag = up;
+            col[i] = v;
+        }
+        best = best.min(col[m]);
+        if best == 0 {
+            break;
+        }
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loose_matching_forgives_ocr_slips() {
+        let d = |p: &str, t: &str| substring_distance(&fold_for_fuzzy(p), &fold_for_fuzzy(t));
+        assert_eq!(d("code", "WHEN THE C0DE COMPILES"), 0, "0 read as O");
+        assert_eq!(d("compiles", "when the code compiez"), 2, "a missing letter and a wrong one");
+        assert_eq!(d("surprised", "SUPRISED PIKACHU"), 1, "a missing letter");
+        assert_eq!(d("monday", "ME ON MONDAV MORNING"), 1);
+        assert_eq!(d("hamster", "sad hamster"), 0);
+        assert!(d("pizza", "sad hamster") > fuzzy_budget("pizza"));
+        assert_eq!(fuzzy_budget("cat"), 0);
+    }
 
     #[test]
     fn parses_filters_quotes_and_negation() {

@@ -12,6 +12,11 @@ use std::sync::{Mutex, MutexGuard};
 pub struct Library {
     pub storage: Storage,
     conn: Mutex<Connection>,
+    /// Read-only connections for the UI (search, details, lists). With WAL they read while
+    /// `conn` writes, so the UI never waits behind background jobs, imports or backups.
+    readers: Vec<Mutex<Connection>>,
+    /// Duplicate groups, kept until the pictures or their text change.
+    pub(crate) dup_cache: Mutex<Option<(String, Vec<Vec<i64>>)>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -22,6 +27,14 @@ pub struct AddOptions {
     /// Original timestamp (file mtime, Discord post time). Defaults to now.
     pub created_at: Option<i64>,
     pub source_name: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MediaInfo {
+    pub kind: Kind,
+    pub hash: Option<String>,
+    pub media_path: Option<String>,
+    pub duration_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,7 +49,16 @@ pub struct AddOutcome {
 pub struct SearchResult {
     pub items: Vec<ItemSummary>,
     pub total: i64,
+    /// Nothing matched exactly, so these are close matches (words read a bit differently,
+    /// e.g. `C0DE` for `code`).
+    pub fuzzy: bool,
 }
+
+/// At most this many close matches are listed.
+const FUZZY_MAX: usize = 1000;
+
+/// Read-only connections kept open for the UI.
+const READERS: usize = 2;
 
 const SUMMARY_COLS: &str = "i.id, i.kind, i.hash, i.ext, i.width, i.height, i.duration_ms, i.title, i.source_name,
     i.favorite, i.has_thumb, substr(i.text_body, 1, 280),
@@ -47,9 +69,11 @@ impl Library {
         let root = root.into();
         let storage = Storage::new(&root)?;
         storage.clean_tmp();
-        let conn = db::open(&root.join("library.db"))?;
+        let path = root.join("library.db");
+        let conn = db::open(&path)?;
         jobs::reset_running(&conn)?;
-        Ok(Self { storage, conn: Mutex::new(conn) })
+        let readers = (0..READERS).map(|_| db::open_reader(&path).map(Mutex::new)).collect::<Result<Vec<_>>>()?;
+        Ok(Self { storage, conn: Mutex::new(conn), readers, dup_cache: Mutex::new(None) })
     }
 
     pub fn root(&self) -> &Path {
@@ -60,7 +84,7 @@ impl Library {
 
     /// Grows by one on every change worth backing up (items, tags, folders, text, Discord links).
     pub fn change_counter(&self) -> Result<i64> {
-        Ok(self.conn().query_row("SELECT n FROM change_counter WHERE id = 1", [], |r| r.get(0))?)
+        Ok(self.read().query_row("SELECT n FROM change_counter WHERE id = 1", [], |r| r.get(0))?)
     }
 
     /// Write a consistent, compacted copy of the database to `dest`.
@@ -69,7 +93,8 @@ impl Library {
         if let Some(p) = dest.parent() {
             std::fs::create_dir_all(p)?;
         }
-        self.conn().execute("VACUUM INTO ?1", [dest.to_string_lossy()])?;
+        // Read-only, so writes go on while the copy is made.
+        self.read().execute("VACUUM INTO ?1", [dest.to_string_lossy()])?;
         Ok(())
     }
 
@@ -91,7 +116,7 @@ impl Library {
     /// Items whose file isn't on this computer (e.g. after restoring on a new PC).
     pub fn items_missing_files(&self) -> Result<Vec<i64>> {
         let rows: Vec<(i64, String, String)> = {
-            let conn = self.conn();
+            let conn = self.read();
             let mut stmt = conn.prepare("SELECT id, hash, ext FROM items WHERE hash IS NOT NULL")?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             rows.collect::<Result<_, _>>()?
@@ -102,6 +127,16 @@ impl Library {
     /// Lock the database. Keep the guard short-lived; never hold it across slow work.
     pub fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A read-only connection (a free one if there is one). Sees everything `conn` committed.
+    pub fn read(&self) -> MutexGuard<'_, Connection> {
+        for r in &self.readers {
+            if let Ok(g) = r.try_lock() {
+                return g;
+            }
+        }
+        self.readers[0].lock().unwrap_or_else(|e| e.into_inner())
     }
 
     // ---------------------------------------------------------------- adding
@@ -212,7 +247,7 @@ impl Library {
     pub fn search(&self, req: &SearchRequest) -> Result<SearchResult> {
         let built = search::build(req);
         let limit = req.limit.unwrap_or(200).clamp(1, 5000);
-        let conn = self.conn();
+        let conn = self.read();
 
         let (from, mut params) = if let Some(m) = &built.fts_match {
             (
@@ -233,11 +268,86 @@ impl Library {
             built.order_sql,
             req.offset.max(0)
         );
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare_cached(&sql)?;
         let items = stmt
             .query_map(params_from_iter(params.iter()), |r| self.summary_from_row(r))?
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(SearchResult { items, total })
+        drop(stmt);
+        if total == 0 {
+            if let Some(r) = self.search_fuzzy(&conn, req, limit)? {
+                return Ok(r);
+            }
+        }
+        Ok(SearchResult { items, total, fuzzy: false })
+    }
+
+    /// When nothing matches exactly: memes whose text contains every typed word give or take
+    /// a letter or two (OCR often misreads one). Filters still apply.
+    fn search_fuzzy(&self, conn: &Connection, req: &SearchRequest, limit: i64) -> Result<Option<SearchResult>> {
+        let terms = search::parse(&req.query);
+        let mut words: Vec<(Vec<char>, usize)> = Vec::new();
+        let mut rest = Vec::new();
+        for t in terms {
+            match t {
+                search::Term::Text { value, negate: false } => {
+                    words.push((search::fold_for_fuzzy(&value), search::fuzzy_budget(&value)));
+                }
+                other => rest.push(other),
+            }
+        }
+        if words.iter().all(|(_, budget)| *budget == 0) {
+            return Ok(None); // only short words: a loose match would find everything
+        }
+        let built = search::build_terms(&rest, req);
+        let sql = format!(
+            "SELECT i.id, items_fts.title || ' ' || items_fts.note || ' ' || items_fts.body || ' ' || items_fts.tags || ' ' || items_fts.ocr
+             FROM items i JOIN items_fts ON items_fts.rowid = i.id WHERE {} ORDER BY i.added_at DESC, i.id DESC",
+            built.where_sql
+        );
+        let mut hits: Vec<(usize, i64)> = Vec::new();
+        {
+            let mut stmt = conn.prepare(&sql)?;
+            let mut rows = stmt.query(params_from_iter(built.params.iter()))?;
+            while let Some(r) = rows.next()? {
+                let text = search::fold_for_fuzzy(&r.get::<_, String>(1)?);
+                let mut score = 0;
+                let all = words.iter().all(|(w, budget)| {
+                    let d = search::substring_distance(w, &text);
+                    score += d;
+                    d <= *budget
+                });
+                if all {
+                    hits.push((score, r.get(0)?));
+                }
+            }
+        }
+        if hits.is_empty() {
+            return Ok(None);
+        }
+        // Closest first; the list is already newest first, and the sort keeps that order.
+        hits.sort_by_key(|(score, _)| *score);
+        hits.truncate(FUZZY_MAX);
+        let total = hits.len() as i64;
+        let page: Vec<i64> = hits.iter().skip(req.offset.max(0) as usize).take(limit as usize).map(|(_, id)| *id).collect();
+        let items = self.summaries_with(conn, &page)?;
+        Ok(Some(SearchResult { items, total, fuzzy: true }))
+    }
+
+    /// Grid entries for these memes, in this order (missing ones are left out).
+    pub fn summaries(&self, ids: &[i64]) -> Result<Vec<ItemSummary>> {
+        self.summaries_with(&self.read(), ids)
+    }
+
+    fn summaries_with(&self, conn: &Connection, ids: &[i64]) -> Result<Vec<ItemSummary>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list = serde_json::to_string(ids)?;
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT {SUMMARY_COLS} FROM json_each(?1) j JOIN items i ON i.id = j.value ORDER BY j.key"
+        ))?;
+        let rows = stmt.query_map([list], |r| self.summary_from_row(r))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     fn summary_from_row(&self, r: &Row) -> rusqlite::Result<ItemSummary> {
@@ -271,7 +381,7 @@ impl Library {
     }
 
     pub fn get_item(&self, id: i64) -> Result<ItemDetail> {
-        let conn = self.conn();
+        let conn = self.read();
         let (summary, hash, size, note, text_body, created_at, added_at) = conn
             .query_row(
                 &format!(
@@ -339,7 +449,7 @@ impl Library {
 
     /// Absolute path of an item's media file (None for text items).
     pub fn media_path(&self, id: i64) -> Result<Option<(PathBuf, Kind)>> {
-        let conn = self.conn();
+        let conn = self.read();
         let row: (String, Option<String>, String) = conn.query_row(
             "SELECT kind, hash, ext FROM items WHERE id = ?1",
             [id],
@@ -350,7 +460,7 @@ impl Library {
     }
 
     pub fn stats(&self) -> Result<LibraryStats> {
-        let conn = self.conn();
+        let conn = self.read();
         Ok(conn.query_row(
             "SELECT COUNT(*),
                     COALESCE(SUM(kind = 'image'), 0), COALESCE(SUM(kind = 'gif'), 0),
@@ -403,11 +513,16 @@ impl Library {
 
     /// Note that these memes were just used (copied, pasted from the picker), for "Recent".
     pub fn mark_used(&self, ids: &[i64]) -> Result<()> {
-        let conn = self.conn();
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
         let now = now_ms();
-        for id in ids {
-            conn.execute("UPDATE items SET last_used_at = ?2 WHERE id = ?1", params![id, now])?;
+        {
+            let mut st = tx.prepare_cached("UPDATE items SET last_used_at = ?2 WHERE id = ?1")?;
+            for id in ids {
+                st.execute(params![id, now])?;
+            }
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -417,10 +532,15 @@ impl Library {
     }
 
     pub fn set_favorite(&self, ids: &[i64], favorite: bool) -> Result<()> {
-        let conn = self.conn();
-        for id in ids {
-            conn.execute("UPDATE items SET favorite = ?2 WHERE id = ?1", params![id, favorite])?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut st = tx.prepare_cached("UPDATE items SET favorite = ?2 WHERE id = ?1")?;
+            for id in ids {
+                st.execute(params![id, favorite])?;
+            }
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -476,16 +596,18 @@ impl Library {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let now = now_ms();
-        for id in ids {
-            match from {
-                Some(f) => tx.execute(
-                    &format!("DELETE FROM item_folders WHERE item_id = ?1 AND folder_id IN ({SUBTREE})"),
-                    params![id, f],
-                )?,
-                None => tx.execute("DELETE FROM item_folders WHERE item_id = ?1", [id])?,
-            };
-            if let Some(t) = to {
-                tx.execute("INSERT OR IGNORE INTO item_folders(item_id, folder_id, added_at) VALUES (?1, ?2, ?3)", params![id, t, now])?;
+        {
+            let mut out_of_subtree = tx.prepare_cached(&format!("DELETE FROM item_folders WHERE item_id = ?1 AND folder_id IN ({SUBTREE})"))?;
+            let mut out_of_all = tx.prepare_cached("DELETE FROM item_folders WHERE item_id = ?1")?;
+            let mut put = tx.prepare_cached("INSERT OR IGNORE INTO item_folders(item_id, folder_id, added_at) VALUES (?1, ?2, ?3)")?;
+            for id in ids {
+                match from {
+                    Some(f) => out_of_subtree.execute(params![id, f])?,
+                    None => out_of_all.execute([id])?,
+                };
+                if let Some(t) = to {
+                    put.execute(params![id, t, now])?;
+                }
             }
         }
         tx.commit()?;
@@ -497,9 +619,12 @@ impl Library {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let now = now_ms();
-        for id in ids {
-            for f in folder_ids {
-                tx.execute("INSERT OR IGNORE INTO item_folders(item_id, folder_id, added_at) VALUES (?1, ?2, ?3)", params![id, f, now])?;
+        {
+            let mut put = tx.prepare_cached("INSERT OR IGNORE INTO item_folders(item_id, folder_id, added_at) VALUES (?1, ?2, ?3)")?;
+            for id in ids {
+                for f in folder_ids {
+                    put.execute(params![id, f, now])?;
+                }
             }
         }
         tx.commit()?;
@@ -510,9 +635,12 @@ impl Library {
     pub fn remove_from_folders(&self, ids: &[i64], folder_ids: &[i64]) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        for id in ids {
-            for f in folder_ids {
-                tx.execute("DELETE FROM item_folders WHERE item_id = ?1 AND folder_id = ?2", params![id, f])?;
+        {
+            let mut take = tx.prepare_cached("DELETE FROM item_folders WHERE item_id = ?1 AND folder_id = ?2")?;
+            for id in ids {
+                for f in folder_ids {
+                    take.execute(params![id, f])?;
+                }
             }
         }
         tx.commit()?;
@@ -521,7 +649,7 @@ impl Library {
 
     /// (item, folder) pairs for these memes, e.g. to undo a move.
     pub fn memberships(&self, ids: &[i64]) -> Result<Vec<(i64, i64)>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut stmt = conn.prepare("SELECT item_id, folder_id FROM item_folders WHERE item_id = ?1")?;
         let mut out = Vec::new();
         for id in ids {
@@ -586,6 +714,56 @@ impl Library {
         Ok(ids.len())
     }
 
+    /// What background jobs need to know about a meme's file (one cheap query).
+    pub fn media_info(&self, id: i64) -> Result<Option<MediaInfo>> {
+        let row = self
+            .read()
+            .query_row("SELECT kind, hash, ext, duration_ms FROM items WHERE id = ?1", [id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<i64>>(3)?))
+            })
+            .optional()?;
+        Ok(row.map(|(kind, hash, ext, duration_ms)| MediaInfo {
+            kind: Kind::parse(&kind).unwrap_or(Kind::Image),
+            media_path: hash.as_deref().map(|h| self.storage.media_path(h, &ext).to_string_lossy().into_owned()),
+            hash,
+            duration_ms,
+        }))
+    }
+
+    /// Store what making the thumbnail found out, in one write.
+    pub fn set_thumb_info(&self, id: i64, width: Option<i64>, height: Option<i64>, duration_ms: Option<i64>, phash: i64) -> Result<()> {
+        self.conn().execute(
+            "UPDATE items SET has_thumb = 1, width = COALESCE(?2, width), height = COALESCE(?3, height),
+             duration_ms = COALESCE(?4, duration_ms), phash = ?5 WHERE id = ?1",
+            params![id, width, height, duration_ms, phash],
+        )?;
+        Ok(())
+    }
+
+    /// Make every thumbnail again once when their size changed (e.g. sharper ones in a new
+    /// version). The old thumbnails stay on screen until the new ones are ready.
+    pub fn requeue_thumbs_if_size_changed(&self, size: u32) -> Result<usize> {
+        let size = size.to_string();
+        if self.get_setting("thumb_size")?.as_deref() == Some(size.as_str()) {
+            return Ok(0);
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let n = tx.execute(
+            "INSERT INTO jobs(kind, item_id, payload, status, next_run_at, created_at, updated_at)
+             SELECT 'thumb', i.id, 'null', 'queued', ?1, ?1, ?1 FROM items i
+             WHERE i.kind != 'text' AND i.hash IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'thumb' AND j.item_id = i.id AND j.status IN ('queued', 'running'))",
+            [now_ms()],
+        )?;
+        tx.execute(
+            "INSERT INTO settings(key, value) VALUES ('thumb_size', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [&size],
+        )?;
+        tx.commit()?;
+        Ok(n)
+    }
+
     pub fn mark_thumb(&self, id: i64, has_thumb: bool) -> Result<()> {
         self.conn().execute("UPDATE items SET has_thumb = ?2 WHERE id = ?1", params![id, has_thumb])?;
         Ok(())
@@ -608,7 +786,7 @@ impl Library {
     // ---------------------------------------------------------------- folders
 
     pub fn list_folders(&self) -> Result<Vec<Folder>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut stmt = conn.prepare(
             "SELECT f.id, f.parent_id, f.name, (SELECT COUNT(*) FROM item_folders m WHERE m.folder_id = f.id)
              FROM folders f ORDER BY f.name COLLATE NOCASE",
@@ -687,12 +865,24 @@ impl Library {
     // ---------------------------------------------------------------- tags
 
     pub fn list_tags(&self) -> Result<Vec<TagCount>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut stmt = conn.prepare(
             "SELECT t.id, t.name, COUNT(it.item_id) FROM tags t LEFT JOIN item_tags it ON it.tag_id = t.id
              GROUP BY t.id ORDER BY COUNT(it.item_id) DESC, t.name",
         )?;
         let rows = stmt.query_map([], |r| Ok(TagCount { id: r.get(0)?, name: r.get(1)?, count: r.get(2)? }))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Tags on any of these memes, with how many of them carry each (most common first).
+    pub fn tags_for(&self, ids: &[i64]) -> Result<Vec<(String, i64)>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached(
+            "SELECT t.name, COUNT(*) FROM item_tags it JOIN tags t ON t.id = it.tag_id
+             WHERE it.item_id IN (SELECT value FROM json_each(?1))
+             GROUP BY t.id ORDER BY COUNT(*) DESC, t.name",
+        )?;
+        let rows = stmt.query_map([serde_json::to_string(ids)?], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -746,7 +936,7 @@ impl Library {
     // ---------------------------------------------------------------- saved searches & settings
 
     pub fn list_saved_searches(&self) -> Result<Vec<SavedSearch>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut stmt = conn.prepare("SELECT id, name, query FROM saved_searches ORDER BY name COLLATE NOCASE")?;
         let rows = stmt.query_map([], |r| Ok(SavedSearch { id: r.get(0)?, name: r.get(1)?, query: r.get(2)? }))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -765,7 +955,7 @@ impl Library {
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
-        Ok(self.conn().query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+        Ok(self.read().query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()?)
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
@@ -920,6 +1110,45 @@ mod tests {
         assert_eq!(tags, vec!["compiles", "programming"]);
         assert_eq!(q(&lib, "code compiles"), Vec::<i64>::new());
         assert_eq!(q(&lib, "new text"), vec![c]);
+    }
+
+    #[test]
+    fn close_matches_when_nothing_matches_exactly() {
+        let (_d, lib) = lib();
+        let a = lib.add_text("", "placeholder", None, &[]).unwrap();
+        let b = lib.add_text("", "other", None, &["cats".into()]).unwrap();
+        lib.set_ocr(a, "WHEN THE C0DE COMPILES FIRST TRY", "test", None).unwrap();
+        let r = lib.search(&SearchRequest { query: "code compiles".into(), ..Default::default() }).unwrap();
+        assert!(r.fuzzy);
+        assert_eq!(r.items.iter().map(|i| i.id).collect::<Vec<_>>(), vec![a]);
+        // Filters still apply to close matches.
+        assert_eq!(lib.search(&SearchRequest { query: "c0mpiles tag:cats".into(), ..Default::default() }).unwrap().total, 0);
+        // An exact hit is never mixed with loose ones.
+        let r = lib.search(&SearchRequest { query: "compiles".into(), ..Default::default() }).unwrap();
+        assert!(!r.fuzzy && r.total == 1);
+        // Short words are never matched loosely.
+        assert_eq!(lib.search(&SearchRequest { query: "cot".into(), ..Default::default() }).unwrap().total, 0);
+        assert_eq!(lib.summaries(&[b, 999, a]).unwrap().iter().map(|i| i.id).collect::<Vec<_>>(), vec![b, a]);
+    }
+
+    #[test]
+    fn random_order_holds_across_pages() {
+        let (_d, lib) = lib();
+        let ids: Vec<i64> = (0..50).map(|n| lib.add_text("", &format!("meme {n}"), None, &[]).unwrap()).collect();
+        let page = |seed: i64, offset: i64| -> Vec<i64> {
+            lib.search(&SearchRequest { sort: Sort::Random, seed: Some(seed), offset, limit: Some(20), ..Default::default() })
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|i| i.id)
+                .collect()
+        };
+        let mut all: Vec<i64> = [0, 20, 40].iter().flat_map(|o| page(7, *o)).collect();
+        assert_eq!(page(7, 0), page(7, 0), "same seed, same order");
+        assert_ne!(&all, &ids, "shuffled");
+        assert_ne!(page(7, 0), page(8, 0), "another seed, another order");
+        all.sort();
+        assert_eq!(all, ids, "every meme exactly once over the pages");
     }
 
     #[test]

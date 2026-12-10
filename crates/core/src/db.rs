@@ -88,7 +88,47 @@ fn configure(conn: &Connection) -> Result<()> {
          PRAGMA busy_timeout = 5000;
          PRAGMA temp_store = MEMORY;",
     )?;
+    add_functions(conn)?;
     Ok(())
+}
+
+/// A read-only connection to an already opened (and migrated) library. WAL lets it read while
+/// the main connection writes, so searches never wait behind background work or backups.
+pub fn open_reader(path: &Path) -> Result<Connection> {
+    use rusqlite::OpenFlags;
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI,
+    )
+    .with_context(|| format!("opening {} for reading", path.display()))?;
+    conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA query_only = ON;")?;
+    add_functions(&conn)?;
+    Ok(conn)
+}
+
+/// SQL functions the queries use.
+/// `seeded_rank(id, seed)`: a stable shuffle, so "Random" keeps one order while you scroll.
+fn add_functions(conn: &Connection) -> Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    conn.create_scalar_function(
+        "seeded_rank",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let id: i64 = ctx.get(0)?;
+            let seed: i64 = ctx.get(1)?;
+            Ok(seeded_rank(id, seed))
+        },
+    )?;
+    Ok(())
+}
+
+/// splitmix64 of (id, seed): a well-mixed, repeatable sort key.
+pub fn seeded_rank(id: i64, seed: i64) -> i64 {
+    let mut z = (id as u64).wrapping_add((seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)) as i64
 }
 
 fn migrate(conn: &mut Connection) -> Result<()> {

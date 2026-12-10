@@ -60,7 +60,10 @@ export interface ImportProgress {
   running: boolean; total: number; done: number; added: number; duplicates: number; skipped: number;
   current: string; errors: string[];
 }
-export interface SearchRequest { query: string; folder_id: number | null; sort: Sort; offset: number; limit: number }
+export interface SearchRequest { query: string; folder_id: number | null; sort: Sort; offset: number; limit: number; seed?: number }
+export interface SearchResult { items: ItemSummary[]; total: number; fuzzy: boolean }
+/** A folder Meme Store watches: new memes saved there are imported into `folder_id`. */
+export interface WatchFolder { path: string; folder_id: number | null; since: number }
 export interface ItemPatch { title?: string; note?: string; text_body?: string; favorite?: boolean }
 
 export interface DiscordUser { id: string; username: string; bot: boolean }
@@ -90,7 +93,7 @@ export interface BackupEntry { message_id: string; filename: string; size: numbe
 
 export const api = {
   libraryInfo: () => invoke<LibraryInfo>("library_info"),
-  search: (req: SearchRequest) => invoke<{ items: ItemSummary[]; total: number }>("search", { req }),
+  search: (req: SearchRequest) => invoke<SearchResult>("search", { req }),
   getItem: (id: number) => invoke<ItemDetail>("get_item", { id }),
   updateItem: (id: number, patch: ItemPatch) => invoke<void>("update_item", { id, patch }),
   setFavorite: (ids: number[], favorite: boolean) => invoke<void>("set_favorite", { ids, favorite }),
@@ -173,6 +176,15 @@ export const api = {
   /** Copy a meme from the picker ("link": its Discord link, or the file if it has none). */
   pickerPick: (id: number, mode: "link" | "file") => invoke<"link" | "file" | "text">("picker_pick", { id, mode }),
   revealItem: (id: number) => invoke<void>("reveal_item", { id }),
+  /** Tags on any of these memes, with how many of them have each. */
+  tagsFor: (ids: number[]) => invoke<[string, number][]>("tags_for", { ids }),
+  /** Grab the video frame at `atMs` and copy it as a picture. */
+  copyVideoFrame: (id: number, atMs: number) => invoke<void>("copy_video_frame", { id, atMs }),
+  watchList: () => invoke<WatchFolder[]>("watch_list"),
+  watchAdd: (path: string, folderId: number | null) => invoke<WatchFolder[]>("watch_add", { path, folderId }),
+  watchRemove: (path: string) => invoke<WatchFolder[]>("watch_remove", { path }),
+  appVersion: () => invoke<string>("app_version"),
+  openLibraryFolder: () => invoke<void>("open_library_folder"),
   openItem: (id: number) => invoke<void>("open_item", { id }),
 };
 

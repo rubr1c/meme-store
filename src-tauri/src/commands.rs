@@ -184,12 +184,12 @@ pub async fn set_ocr_text(state: State<'_, AppState>, id: i64, text: String) -> 
 
 #[tauri::command]
 pub async fn job_stats(state: State<'_, AppState>) -> CmdResult<Vec<KindStats>> {
-    Ok(jobs::stats(&state.lib.conn())?)
+    Ok(jobs::stats(&state.lib.read())?)
 }
 
 #[tauri::command]
 pub async fn failed_jobs(state: State<'_, AppState>) -> CmdResult<Vec<FailedJob>> {
-    Ok(jobs::failed(&state.lib.conn(), 500)?)
+    Ok(jobs::failed(&state.lib.read(), 500)?)
 }
 
 #[tauri::command]
@@ -389,6 +389,48 @@ pub async fn mark_not_duplicates(state: State<'_, AppState>, ids: Vec<i64>) -> C
 #[tauri::command]
 pub async fn merge_duplicates(state: State<'_, AppState>, keep: i64, others: Vec<i64>) -> CmdResult<()> {
     state.lib.merge_duplicates(keep, &others)?;
+    Ok(())
+}
+
+/// Tags on any of these memes, with how many of them have each (for the tag editor).
+#[tauri::command]
+pub async fn tags_for(state: State<'_, AppState>, ids: Vec<i64>) -> CmdResult<Vec<(String, i64)>> {
+    Ok(state.lib.tags_for(&ids)?)
+}
+
+/// Copy one frame of a video (where it is paused in the viewer) as a picture.
+#[tauri::command]
+pub async fn copy_video_frame(state: State<'_, AppState>, id: i64, at_ms: i64) -> CmdResult<()> {
+    let ff = state.ffmpeg.clone().ok_or_else(|| CmdError("ffmpeg isn't installed, so frames can't be copied".into()))?;
+    let (src, kind) = state.lib.media_path(id)?.ok_or_else(|| CmdError("this meme has no file".into()))?;
+    if kind != Kind::Video {
+        return Err(CmdError("not a video".into()));
+    }
+    let tmp = state.lib.storage.tmp_path(&format!("frame-{id}-{}.png", now_ms()));
+    let tmp2 = tmp.clone();
+    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        meme_media::video_frame(&ff, &src, at_ms.max(0), &tmp2, None)?;
+        clipboard::set_image(&tmp2)
+    })
+    .await
+    .map_err(|e| CmdError(e.to_string()))?;
+    let _ = std::fs::remove_file(&tmp);
+    res?;
+    let _ = state.lib.mark_used(&[id]);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+pub async fn open_library_folder(state: State<'_, AppState>) -> CmdResult<()> {
+    #[cfg(windows)]
+    std::process::Command::new("explorer").arg(state.lib.root()).spawn()?;
+    #[cfg(not(windows))]
+    let _ = state;
     Ok(())
 }
 
