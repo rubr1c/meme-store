@@ -321,6 +321,14 @@ mockIPC(
       case "import_links": {
         const n = (String(args.text).match(/https?:\/\/\S+|x\.com\/\S+/g) ?? []).length;
         if (!n) throw "no link found: paste a link like https://x.com/someone/status/123";
+        // Like the real fetch job: the meme arrives a moment later.
+        setTimeout(() => {
+          const id = Math.max(...items.map((i) => i.id)) + 1;
+          const it = { ...mk(id, "video", "test-clip.mp4", args.folderId ?? null, [], "", []), duration_ms: 4000, thumb_path: A + "test-clip.jpg", source_name: `x_link_${id}.mp4` };
+          items.unshift(it);
+          emit("library-changed", null);
+          emit("link-imported", { url: String(args.text).trim(), ids: [id], added: 1 });
+        }, 1200);
         return n;
       }
       case "paste_import":

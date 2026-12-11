@@ -215,14 +215,22 @@ class AppStore {
    * Something changed in the background (an import, a download). If you're at the top of the
    * list and not in the middle of something, the list updates; otherwise a button offers the
    * new memes, so nothing moves under the pointer.
+   *
+   * `mine`: memes you just added (a link, an import, a watched folder) show at once unless
+   * you're scrolled down or looking at something full screen. A meme you merely clicked never
+   * holds the list back; a pick of several does, for background changes such as a Discord sync.
    */
-  async backgroundRefresh() {
+  async backgroundRefresh(mine = false) {
     this.refreshSidebarSoon();
-    const busy = this.scrolled || this.selected.size > 0 || this.picking || this.viewerId != null || this.tagIds != null || this.tagMode || this.editId != null;
+    const open = this.viewerId != null || this.tagIds != null || this.tagMode || this.editId != null;
+    const busy = open || this.scrolled || (!mine && (this.picking || this.selected.size > 1));
     if (!busy) return this.search();
     const probe = Math.min(60, this.items.length);
+    const seq = this.#searchSeq;
     try {
       const res = await api.search({ ...this.#request(), offset: 0, limit: Math.max(1, probe) });
+      // A search that started meanwhile already shows the change.
+      if (seq !== this.#searchSeq) return;
       const sameTop = res.items.slice(0, probe).every((it, i) => this.items[i]?.id === it.id);
       if (res.total > this.total) this.pendingNew = res.total - this.total;
       else if (res.total !== this.total || !sameTop) this.pendingChange = true;

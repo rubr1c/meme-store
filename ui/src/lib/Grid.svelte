@@ -270,7 +270,11 @@
   onscroll={() => {
     scrollTop = scroller!.scrollTop;
     const away = scrollTop > 80;
-    if (away !== store.scrolled) store.scrolled = away;
+    if (away !== store.scrolled) {
+      store.scrolled = away;
+      // Back at the top: what was waiting behind the "new memes" button just shows.
+      if (!away && (store.pendingNew || store.pendingChange)) store.showPending();
+    }
   }}
   onclick={(e) => {
     // In select mode a stray click between tiles must not wipe the pick; Done / Esc end it.

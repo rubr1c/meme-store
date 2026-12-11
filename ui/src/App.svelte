@@ -126,7 +126,7 @@
           if (p.duplicates) parts.push(`${p.duplicates} already in library`);
           if (p.skipped) parts.push(`${p.skipped} skipped`);
           toast(`Import finished: ${parts.join(", ")}`, p.errors.length ? "error" : "success", 5000);
-          scheduleRefresh(50);
+          store.backgroundRefresh(true);
         }
       }),
       listen<{ reset?: boolean } | null>("library-changed", (e) => {
@@ -137,6 +137,7 @@
       listen<{ added: number; folder: string }>("watch-imported", (e) => {
         const { added, folder } = e.payload;
         toast(`${added === 1 ? "1 new meme" : `${added} new memes`} from ${folder}`, "success", 4000);
+        store.backgroundRefresh(true);
       }),
       listen<{ id: number; name: string; sent: number; total: number; active: boolean }>("upload-progress", (e) => {
         const p = e.payload;
@@ -158,7 +159,9 @@
           : `Already in your library: ${shortLink(url)}`;
         const show = ids.length ? { label: "Show", run: () => (store.viewerId = ids[0]) } : undefined;
         toast(text, added ? "success" : "info", 4000, show);
-        scheduleRefresh(50);
+        // You asked for it: show it now, not behind a "new memes" button.
+        if (added) store.backgroundRefresh(true);
+        else scheduleRefresh(50);
       }),
       listen<{ url: string; error: string }>("link-failed", (e) => {
         toast(`Couldn't download ${shortLink(e.payload.url)}: ${e.payload.error}`, "error", 9000);
