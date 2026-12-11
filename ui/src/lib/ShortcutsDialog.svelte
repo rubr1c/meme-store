@@ -22,6 +22,7 @@
         ["Ctrl+click", "Pick several memes"],
         ["Shift+click", "Everything in between"],
         ["Ctrl+arrows, Ctrl+Space", "Move without selecting, then tick"],
+        ["Ctrl+scroll", "Bigger / smaller memes"],
         ["/ or Ctrl+F", "Search"],
         ["Ctrl+,", "Settings"],
         ["?", "This list"],

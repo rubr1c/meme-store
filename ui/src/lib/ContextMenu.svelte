@@ -14,7 +14,14 @@
   import Icon from "./Icon.svelte";
   import { onMount } from "svelte";
 
-  let { x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void } = $props();
+  let { x, y, items, onClose, right = false }: {
+    x: number;
+    y: number;
+    items: MenuItem[];
+    onClose: () => void;
+    /** `x` is the menu's right edge (menus under a button at the right of the window). */
+    right?: boolean;
+  } = $props();
   let el: HTMLDivElement | undefined = $state();
   /** Where it fits on screen, once measured; until then it opens at the pointer. */
   let pos = $state<{ left: number; top: number } | null>(null);
@@ -22,7 +29,7 @@
   onMount(() => {
     const r = el!.getBoundingClientRect();
     pos = {
-      left: Math.min(x, window.innerWidth - r.width - 6),
+      left: Math.min(right ? x - r.width : x, window.innerWidth - r.width - 6),
       top: Math.min(y, window.innerHeight - r.height - 6),
     };
     const close = (e: Event) => {

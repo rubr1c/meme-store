@@ -1,7 +1,8 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { store, prompt, toast, VIEWS } from "./store.svelte";
-  import { api, type Sort } from "./api";
+  import ContextMenu, { type MenuItem } from "./ContextMenu.svelte";
+  import { store, prompt, toast } from "./store.svelte";
+  import { api } from "./api";
 
   let { onImport, onNewText, onLink }: { onImport: (dir: boolean) => void; onNewText: () => void; onLink: () => void } = $props();
 
@@ -140,9 +141,6 @@
     }
   }
 
-  let viewLabel = $derived(store.view === "all" ? "" : (VIEWS.find((v) => v.id === store.view)?.label ?? ""));
-
-
   async function saveSearch() {
     const q = store.effectiveQuery;
     if (!q) return toast("Type a search first", "error");
@@ -153,54 +151,41 @@
     toast("Saved", "success");
   }
 
-  const sorts: { id: Sort; label: string }[] = [
-    { id: "auto", label: "Best match / newest" },
-    { id: "newest", label: "Recently added" },
-    { id: "oldest", label: "Oldest added" },
-    { id: "posted_newest", label: "Newest original" },
-    { id: "posted_oldest", label: "Oldest original" },
-    { id: "title", label: "Name" },
-    { id: "largest", label: "Largest" },
-    { id: "most_used", label: "Most used" },
-    { id: "random", label: "Random" },
+  // Everything that brings memes in, behind one button.
+  let addBtn: HTMLButtonElement | undefined = $state();
+  let menu = $state<{ x: number; y: number } | null>(null);
+  let menuClosed = 0;
+  const addItems: MenuItem[] = [
+    { label: "Import files…", icon: "upload", action: () => onImport(false) },
+    { label: "Import a folder…", icon: "folder-plus", action: () => onImport(true) },
+    { label: "From a link…", icon: "link", hint: "or Ctrl+V", action: () => onLink() },
+    { label: "Text meme…", icon: "text", action: () => onNewText() },
   ];
+  function toggleMenu() {
+    // The click that closed the menu must not open it again.
+    if (performance.now() - menuClosed < 250) return;
+    const r = addBtn!.getBoundingClientRect();
+    menu = { x: r.right, y: r.bottom + 6 };
+  }
 
-  // Discord as a quiet status light, not a big button.
+  // Discord as a quiet status light on an icon.
   let dc = $derived.by(() => {
     const d = store.discord;
-    if (!d || !d.has_token) return { state: "off", label: "Discord", tip: "Connect Discord: import, sync and links" };
-    if (d.sync.last_error) return { state: "bad", label: "Discord", tip: `Discord: ${d.sync.last_error}` };
-    if (d.sync.running) return { state: "busy", label: "Syncing", tip: `Discord: ${d.sync.phase.toLowerCase()} ${d.sync.channel}`.trim() };
-    if (d.connected) return { state: "ok", label: "Discord", tip: "Discord connected. Click for import, sync and backups" };
-    return { state: "off", label: "Discord", tip: "Discord offline. Click to reconnect" };
+    if (!d || !d.has_token) return { state: "setup", tip: "Connect Discord: import, sync and links" };
+    if (d.sync.last_error) return { state: "bad", tip: `Discord: ${d.sync.last_error}` };
+    if (d.sync.running) return { state: "busy", tip: `Discord: ${d.sync.phase.toLowerCase()} ${d.sync.channel}`.trim() };
+    if (d.connected) return { state: "ok", tip: "Discord connected. Click for import, sync and backups" };
+    return { state: "off", tip: "Discord offline. Click to reconnect" };
   });
 </script>
 
 <header>
-  <div class="brand">
-    <!-- Same symbol as the app icon: an archive box whose front is an M. -->
-    <svg class="mark" viewBox="186 236 652 552" aria-hidden="true">
-      <g fill="currentColor" stroke="currentColor" stroke-width="28" stroke-linejoin="round">
-        <path d="M200 250H824V364H200Z" />
-        <path d="M226 426H372L512 566L652 426H798V774H652V640L512 752L372 640V774H226Z" />
-      </g>
-    </svg>
-    <span class="name">Meme Store</span>
-    <span class="tag">archive</span>
-  </div>
-
   <div class="search">
     <Icon name="search" size={15} />
-    {#if viewLabel}
-      <span class="viewchip" title="Searching in {viewLabel} only">
-        {viewLabel}
-        <button class="ghost icon" title="Search all memes" aria-label="Search all memes" onclick={() => store.setView("all")}><Icon name="x" size={11} /></button>
-      </span>
-    {/if}
     <input
       id="search"
       type="text"
-      placeholder={viewLabel ? `Search ${viewLabel.toLowerCase()}…` : "Search text in memes, tags, names…  try tag:cat type:video is:fav"}
+      placeholder={store.scopeName ? `Search in ${store.scopeName}` : "Search memes, tags and the text in pictures"}
       autocomplete="off"
       spellcheck="false"
       bind:this={inputEl}
@@ -227,99 +212,46 @@
     {/if}
     {#if value}
       <button class="ghost icon" title="Clear search" aria-label="Clear search" onclick={clear}><Icon name="x" size={14} /></button>
+      <button class="ghost icon" title="Save this search as a smart folder" aria-label="Save as smart folder" onclick={saveSearch}><Icon name="bookmark" size={14} /></button>
     {:else}
       <kbd class="hint">/</kbd>
     {/if}
-    <button class="ghost icon" title="Save as smart folder" aria-label="Save as smart folder" onclick={saveSearch}><Icon name="bookmark" size={14} /></button>
-  </div>
-
-  <div class="view">
-    <select bind:value={store.sort} onchange={() => store.search()} title="Sort" aria-label="Sort">
-      {#each sorts as s (s.id)}
-        <option value={s.id}>{s.label}</option>
-      {/each}
-    </select>
-    {#if store.sort === "random"}
-      <button class="ghost icon" title="Shuffle again" aria-label="Shuffle again" onclick={() => store.reshuffle()}><Icon name="refresh" size={14} /></button>
-    {/if}
-    <button class="ghost icon" title={store.layout === "grid" ? "Rows: show whole memes" : "Squares"} aria-label="Switch layout"
-      onclick={() => store.setLayout(store.layout === "grid" ? "rows" : "grid")}><Icon name={store.layout === "grid" ? "image" : "grid"} size={14} /></button>
-    <label class="size" title="Tile size">
-      <Icon name="grid" size={13} />
-      <input
-        type="range"
-        min="110"
-        max="360"
-        step="10"
-        aria-label="Tile size"
-        bind:value={store.tileSize}
-        oninput={() => localStorage.setItem("tileSize", String(store.tileSize))}
-      />
-    </label>
   </div>
 
   <div class="spacer"></div>
 
-  <button class="ghost status {dc.state}" onclick={() => (store.showDiscord = true)} title={dc.tip}>
-    <span class="dot"></span>
-    <Icon name="discord" size={14} />{dc.label}
+  <button class="ghost tool" onclick={() => api.pickerShow()} title="Quick picker: paste a meme into any app ({pickerKey} anywhere)" aria-label="Quick picker"><Icon name="zap" size={16} /></button>
+  <button class="ghost tool status {dc.state}" onclick={() => (store.showDiscord = true)} title={dc.tip} aria-label={dc.tip}>
+    <span class="lamp"><Icon name="discord" size={17} /><span class="dot"></span></span>{#if dc.state === "setup"}Connect Discord{/if}
   </button>
-  <button class="ghost icon" onclick={() => (store.showSettings = true)} title="Settings (Ctrl+,)" aria-label="Settings"><Icon name="settings" size={15} /></button>
-  <span class="divider"></span>
-  <button class="ghost" onclick={() => api.pickerShow()} title="Quick picker: search and paste a meme from any app. Press {pickerKey} anywhere (change it in the picker)"><Icon name="search" size={15} />Picker</button>
-  <button class="ghost" onclick={onLink} title="Download a meme from a link: X / Twitter, YouTube, Instagram, TikTok, Reddit, picture or video links… (or just press Ctrl+V)"><Icon name="link" size={15} />Link</button>
-  <button class="ghost" onclick={onNewText} title="Save a copypasta / text meme"><Icon name="text" size={15} />New text</button>
-  <button onclick={() => onImport(true)} title="Import a folder (keeps subfolders)"><Icon name="folder-plus" size={15} />Import folder</button>
-  <button class="primary" onclick={() => onImport(false)} title="Import files"><Icon name="upload" size={15} />Import files</button>
+  <button class="ghost tool" onclick={() => (store.showSettings = true)} title="Settings (Ctrl+,)" aria-label="Settings"><Icon name="settings" size={16} /></button>
+  <button class="primary add" bind:this={addBtn} onclick={toggleMenu} aria-haspopup="menu" aria-expanded={menu != null}><Icon name="plus" size={15} />Add memes</button>
 </header>
+
+{#if menu}
+  <ContextMenu x={menu.x} y={menu.y} right items={addItems} onClose={() => { menu = null; menuClosed = performance.now(); }} />
+{/if}
 
 <style>
   header {
     display: flex;
     align-items: center;
-    gap: 8px;
-    height: 52px;
-    padding: 0 12px 0 14px;
-    background: var(--bg-1);
-    border-bottom: 1px solid var(--line);
-  }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    width: 218px;
-    flex: none;
-  }
-  .mark {
-    width: 20px;
-    height: 17px;
-    color: var(--accent);
-    flex: none;
-  }
-  .name {
-    font-weight: 650;
-    font-size: 14px;
-    letter-spacing: -0.01em;
-  }
-  .tag {
-    font: 500 10px/1 var(--mono);
-    color: var(--text-3);
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    padding-top: 2px;
+    gap: 4px;
+    height: 54px;
+    padding: 0 14px 0 16px;
   }
   .search {
-    flex: 5 1 0;
+    flex: 6 1 0;
     min-width: 220px;
-    max-width: 720px;
-    height: 34px;
+    max-width: 640px;
+    height: 36px;
     display: flex;
     align-items: center;
     gap: 2px;
-    background: var(--bg);
+    background: var(--bg-1);
     border: 1px solid var(--line);
-    border-radius: var(--radius);
-    padding: 0 4px 0 11px;
+    border-radius: 8px;
+    padding: 0 4px 0 12px;
     color: var(--text-3);
     transition: border-color 0.12s var(--ease);
   }
@@ -346,23 +278,6 @@
   }
   .search {
     position: relative;
-  }
-  .viewchip {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    height: 22px;
-    padding: 0 0 0 8px;
-    margin-left: 6px;
-    border-radius: var(--radius-sm);
-    background: var(--accent-soft);
-    color: var(--accent-text);
-    font-size: 12px;
-    white-space: nowrap;
-  }
-  .viewchip button {
-    padding: 2px 4px;
-    color: inherit;
   }
   .sugg {
     position: absolute;
@@ -400,62 +315,45 @@
     margin-top: 4px;
   }
 
-  .view {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .view select {
-    height: 30px;
-    padding: 0 8px;
-    font-size: 12px;
-    color: var(--text-2);
-    background: transparent;
-    cursor: pointer;
-  }
-  .view select:hover {
-    color: var(--text);
-  }
-  .size {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--text-3);
-    padding: 0 4px;
-  }
-  .size input {
-    width: 84px;
-  }
   .spacer {
     flex: 1 1 0;
     min-width: 8px;
   }
-  .divider {
-    width: 1px;
-    height: 20px;
-    background: var(--line);
-    margin: 0 2px;
-  }
-  .status {
-    font-size: 12px;
+  .tool {
+    height: 36px;
+    padding: 0 10px;
+    border-radius: 8px;
     color: var(--text-2);
-    padding: 5px 9px;
-    gap: 6px;
   }
-  .status:hover {
+  .tool:hover {
     color: var(--text);
   }
+  .add {
+    height: 36px;
+    margin-left: 8px;
+    padding: 0 14px 0 11px;
+    border-radius: 8px;
+  }
+  .lamp {
+    position: relative;
+    display: inline-flex;
+  }
   .dot {
+    position: absolute;
+    right: -3px;
+    bottom: -2px;
+    border: 2px solid var(--bg);
+    box-sizing: content-box;
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: var(--text-3);
   }
-  .status.ok .dot {
+  .status.ok .dot,
+  .status.busy .dot {
     background: var(--accent);
   }
   .status.busy .dot {
-    background: var(--accent);
     animation: pulse 0.9s ease-in-out infinite alternate;
   }
   .status.bad .dot {

@@ -5,6 +5,7 @@ import {
   type Folder,
   type ImportProgress,
   type ItemSummary,
+  type Kind,
   type KindStats,
   type LibraryInfo,
   type SavedSearch,
@@ -12,20 +13,25 @@ import {
   type TagCount,
 } from "./api";
 
-export type View = "all" | "recent" | "fav" | "untagged" | "unfiled" | "text" | "video" | "gif" | "image" | "local" | "trash";
+export type View = "all" | "recent" | "fav" | "untagged" | "unfiled" | "local" | "trash";
 
 /** Sidebar views. "tidy" ones sit under "Tidy up", next to Duplicates. */
 export const VIEWS: { id: View; label: string; filter: string; group: "main" | "tidy" | "trash" }[] = [
   { id: "all", label: "All memes", filter: "", group: "main" },
   { id: "recent", label: "Recently used", filter: "is:recent", group: "main" },
   { id: "fav", label: "Favorites", filter: "is:fav", group: "main" },
-  { id: "image", label: "Images", filter: "type:image", group: "main" },
-  { id: "gif", label: "GIFs", filter: "type:gif", group: "main" },
-  { id: "video", label: "Videos", filter: "type:video", group: "main" },
-  { id: "text", label: "Text", filter: "type:text", group: "main" },
   { id: "untagged", label: "No tags", filter: "is:untagged", group: "tidy" },
   { id: "unfiled", label: "No folder", filter: "folder:none", group: "tidy" },
   { id: "trash", label: "Trash", filter: "is:trash", group: "trash" },
+];
+
+/** Type tabs above the grid: they narrow whatever is being viewed. */
+export const KINDS: { id: Kind | null; label: string }[] = [
+  { id: null, label: "All" },
+  { id: "image", label: "Images" },
+  { id: "gif", label: "GIFs" },
+  { id: "video", label: "Videos" },
+  { id: "text", label: "Text" },
 ];
 
 const PAGE = 400;
@@ -34,6 +40,8 @@ class AppStore {
   query = $state("");
   view = $state<View>("all");
   folderId = $state<number | null>(null);
+  /** Only this type of meme, in whatever view or folder is open. */
+  kind = $state<Kind | null>(null);
   sort = $state<Sort>("auto");
 
   items = $state<ItemSummary[]>([]);
@@ -133,7 +141,7 @@ class AppStore {
 
   get effectiveQuery(): string {
     const v = VIEWS.find((x) => x.id === this.view)?.filter ?? "";
-    return [v, this.query.trim()].filter(Boolean).join(" ");
+    return [v, this.kind ? `type:${this.kind}` : "", this.query.trim()].filter(Boolean).join(" ");
   }
 
   get selectedIds(): number[] {
@@ -305,16 +313,35 @@ class AppStore {
 
   // -------------------------------------------------------------- navigation
 
+  /** The view, folder or type being looked at, or "" for everything. */
+  get scopeName(): string {
+    if (this.folderId != null) return this.folderById.get(this.folderId)?.name ?? "";
+    if (this.view !== "all") return VIEWS.find((v) => v.id === this.view)?.label ?? "";
+    return KINDS.find((k) => k.id != null && k.id === this.kind)?.label ?? "";
+  }
+
   setView(v: View) {
     this.view = v;
     this.folderId = null;
+    this.kind = null;
     this.search();
   }
 
   setFolder(id: number | null) {
     this.folderId = id;
     this.view = "all";
+    this.kind = null;
     this.search();
+  }
+
+  setKind(k: Kind | null) {
+    this.kind = k;
+    this.search();
+  }
+
+  setTileSize(px: number) {
+    this.tileSize = Math.min(360, Math.max(110, px));
+    localStorage.setItem("tileSize", String(this.tileSize));
   }
 
   setQuery(q: string) {

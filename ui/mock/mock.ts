@@ -60,6 +60,19 @@ function mk(id: number, kind: string, file: string, folder: number | null, manua
   };
 }
 
+// `/mock/?big`: a full library, to judge the layout with.
+if (location.search.includes("big")) {
+  ["AI art", "Cats", "Cooking", "Profile pics", "Reply images", "Screenshots", "Soundalikes", "Sponge", "Travel"].forEach((name, i) => folders.push({ id: 20 + i, parent_id: null, name, count: 0 }));
+  folders.sort((a, b) => a.name.localeCompare(b.name));
+  const tagNames = "dc sponge insomnia slander op dubai anime chess speed valorant pirates ohio cat dog work school food gym cars music news retro tiktok wholesome cursed deep-fried reaction finance history space".split(" ");
+  const files: [string, string][] = [["image", "code-compiles.png"], ["image", "monday.png"], ["gif", "spinning.gif"], ["image", "lag.png"], ["image", "creeper.png"]];
+  for (let i = 0; i < 90; i++) {
+    const [kind, file] = files[i % files.length];
+    const tags = i % 3 ? [] : tagNames.filter((_, j) => (i * 7 + j * 5) % (j + 4) === 0).slice(0, 6);
+    items.push({ ...mk(100 + i, kind, file, i % 11 ? 20 + (i % 9) : null, tags, "", []), on_discord: i % 5 > 0 });
+  }
+}
+
 /** Trashed memes: id → when. */
 const trashed = new Map<number, number>();
 const useCount = new Map<number, number>();

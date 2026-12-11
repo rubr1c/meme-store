@@ -22,6 +22,19 @@
 
   // Squares: a fixed grid. Rows: each meme keeps its shape, rows fill the width (row height
   // around the tile size), like a photo album.
+  // Not passive: Ctrl+scroll changes the size of the memes instead of scrolling.
+  $effect(() => {
+    const el = scroller;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      store.setTileSize(store.tileSize + (e.deltaY < 0 ? 20 : -20));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  });
+
   let cols = $derived(Math.max(1, Math.floor((width - PAD * 2 + GAP) / (store.tileSize + GAP))));
   let tile = $derived((width - PAD * 2 - GAP * (cols - 1)) / cols);
   let rowH = $derived(tile + GAP);
@@ -279,7 +292,7 @@
         {#if store.folderId != null && !store.effectiveQuery}
           <div class="big">This folder is empty</div>
           <p class="muted">Drag memes onto it in the sidebar, or right-click memes → Move to folder / Add to folders.</p>
-        {:else if store.view === "trash" && !store.query.trim()}
+        {:else if store.view === "trash" && !store.kind && !store.query.trim()}
           <div class="big">The trash is empty</div>
           <p class="muted">Deleted memes wait here for 30 days, so you can restore them.</p>
         {:else}

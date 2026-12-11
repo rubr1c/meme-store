@@ -43,7 +43,7 @@
   class:drop-target={over}
   class:copy={over && dragState.copy}
   class:dragged={dragState.active && dragState.kind === "folder" && dragState.ids[0] === folder.id}
-  style:padding-left="{6 + depth * 14}px"
+  style:padding-left="{8 + depth * 14}px"
   data-drop-folder={folder.id}
   title={store.folderPath(folder.id)}
   onclick={() => !wasDragging() && store.setFolder(folder.id)}
@@ -51,9 +51,7 @@
   oncontextmenu={(e) => oncontext(e, folder)}
 >
   {#if kids.length}
-    <span class="caret" class:open role="presentation" onclick={toggle} onpointerdown={(e) => e.stopPropagation()}><Icon name="chevron" size={12} /></span>
-  {:else}
-    <span class="caret"></span>
+    <span class="caret" class:open style:left="{depth * 14 - 7}px" role="presentation" onclick={toggle} onpointerdown={(e) => e.stopPropagation()}><Icon name="chevron" size={12} /></span>
   {/if}
   <Icon name="folder" size={15} />
   <span class="label">{label ?? folder.name}</span>
@@ -69,14 +67,14 @@
   .row {
     position: relative;
     width: 100%;
-    height: 28px;
+    height: 30px;
     background: transparent;
     border: 1px solid transparent;
     justify-content: flex-start;
     padding: 0 8px;
     border-radius: var(--radius);
     color: var(--text-2);
-    gap: 6px;
+    gap: 10px;
   }
   .row > :global(svg) {
     color: var(--text-3);
@@ -89,16 +87,6 @@
   .row.active {
     background: var(--accent-soft);
     color: var(--text);
-  }
-  .row.active::before {
-    content: "";
-    position: absolute;
-    left: -8px;
-    top: 6px;
-    bottom: 6px;
-    width: 2px;
-    border-radius: 0 2px 2px 0;
-    background: var(--accent);
   }
   .row.active > :global(svg) {
     color: var(--accent);
@@ -115,6 +103,8 @@
     opacity: 0.4;
   }
   .caret {
+    position: absolute;
+    top: 5px;
     width: 14px;
     height: 18px;
     display: inline-grid;

@@ -10,10 +10,6 @@
     all: "grid",
     recent: "clock",
     fav: "star",
-    image: "image",
-    gif: "gif",
-    video: "video",
-    text: "text",
     untagged: "tag",
     unfiled: "inbox",
     local: "upload",
@@ -23,7 +19,7 @@
   function count(v: View): number | undefined {
     const s = store.info?.stats;
     if (!s) return undefined;
-    return { all: s.items, recent: undefined, fav: s.favorites, image: s.images, gif: s.gifs, video: s.videos, text: s.texts, untagged: s.untagged, unfiled: s.unfiled, local: s.items - s.on_discord, trash: s.trashed || undefined }[v];
+    return { all: s.items, recent: undefined, fav: s.favorites || undefined, untagged: s.untagged, unfiled: s.unfiled || undefined, local: s.items - s.on_discord, trash: s.trashed || undefined }[v];
   }
 
   let children = $derived.by(() => {
@@ -36,7 +32,30 @@
     return map;
   });
 
+  // Sections you folded away, and whether "Tidy up" is unfolded.
+  type Section = "folders" | "smart" | "tags" | "tidy";
+  let fold = $state<Record<string, boolean>>({ tidy: true, ...JSON.parse(localStorage.getItem("sidebarFolded") ?? "{}") });
+  function toggleFold(k: Section) {
+    fold[k] = !fold[k];
+    localStorage.setItem("sidebarFolded", JSON.stringify(fold));
+  }
+  // It also opens while one of its views is shown, or while memes are dragged (to "No folder").
+  let tidyOpen = $derived(
+    !fold.tidy ||
+      (store.folderId == null && VIEWS.some((v) => v.group === "tidy" && v.id === store.view)) ||
+      (dragState.active && dragState.kind === "items"),
+  );
+
+  let findFolder = $state(false);
   let folderFilter = $state("");
+  function toggleFind() {
+    findFolder = !findFolder;
+    folderFilter = "";
+    if (findFolder) {
+      fold.folders = false;
+      requestAnimationFrame(() => document.getElementById("find-folder")?.focus());
+    }
+  }
   /** Folders whose path matches the filter, as a flat list. */
   let filteredFolders = $derived.by(() => {
     const words = folderFilter.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -51,13 +70,19 @@
   let anyOpen = $derived(Object.values(store.openFolders).some(Boolean));
   let rootOver = $derived(dragState.active && dragState.overFolder === "root");
 
+  const TAGS = 14;
   let tagFilter = $state("");
   let showAllTags = $state(false);
   let shownTags = $derived.by(() => {
     const f = tagFilter.trim().toLowerCase();
     const list = f ? store.tags.filter((t) => t.name.includes(f)) : store.tags;
-    return showAllTags || f ? list.slice(0, 500) : list.slice(0, 40);
+    return showAllTags ? list.slice(0, 500) : list.slice(0, TAGS);
   });
+
+  function toggleTag(name: string) {
+    const q = tagQuery(name);
+    store.setQuery(store.query === q ? "" : q);
+  }
 
   async function newFolder(parent: number | null = null) {
     const name = await prompt(parent == null ? "New folder" : "New subfolder", "", { confirmLabel: "Create" });
@@ -71,6 +96,7 @@
     }
   }
 
+  let savedActive = $derived(store.folderId == null && !!store.query && store.saved.some((x) => x.query === store.effectiveQuery));
   let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
 
   function folderMenu(e: MouseEvent, f: Folder) {
@@ -184,6 +210,7 @@
   function runSaved(q: string) {
     store.view = "all";
     store.folderId = null;
+    store.kind = null;
     store.setQuery(q);
   }
 </script>
@@ -192,111 +219,137 @@
   {#snippet viewRow(v: (typeof VIEWS)[number])}
     <button
       class="row"
-      class:active={store.view === v.id && store.folderId == null}
+      class:active={store.view === v.id && store.folderId == null && !(v.id === "all" && savedActive)}
       onclick={() => store.setView(v.id)}
       data-drop-folder={v.id === "unfiled" ? "none" : undefined}
       class:drop-target={v.id === "unfiled" && dragState.overFolder === "none"}
     >
-      <Icon name={icons[v.id]} size={15} />
+      <Icon name={icons[v.id]} size={16} />
       <span class="label">{v.label}</span>
       <span class="count">{count(v.id) ?? ""}</span>
     </button>
   {/snippet}
 
-  <section>
-    {#each VIEWS.filter((v) => v.group === "main") as v (v.id)}
-      {@render viewRow(v)}
-    {/each}
-  </section>
-
-  <section>
-    <div class="head"><span>Tidy up</span></div>
-    {#each VIEWS.filter((v) => v.group === "tidy") as v (v.id)}
-      {@render viewRow(v)}
-    {/each}
-    <button class="row" class:active={store.duplicatesOpen} onclick={() => (store.duplicatesOpen = true)} title="Memes that look like the same picture: keep one, the rest go to the trash">
-      <Icon name="copy" size={15} />
-      <span class="label">Duplicates</span>
-      <span class="count">{store.duplicates.length || ""}</span>
+  {#snippet title(key: Section, text: string)}
+    <button class="title" aria-expanded={!fold[key]} onclick={() => toggleFold(key)}>
+      {text}<span class="tw" class:open={!fold[key]}><Icon name="chevron" size={12} /></span>
     </button>
+  {/snippet}
+
+  <div class="scroll">
+    <section>
+      {#each VIEWS.filter((v) => v.group === "main") as v (v.id)}
+        {@render viewRow(v)}
+      {/each}
+    </section>
+
+    <section>
+      <div class="head" class:drop-target={rootOver} data-drop-folder="root" title={dragState.active && dragState.kind === "folder" ? "Drop here to move the folder to the top level" : undefined}>
+        {#if rootOver}<span class="title">Top level</span>{:else}{@render title("folders", "Folders")}{/if}
+        <span class="head-actions">
+          <span class="quiet" class:show={findFolder}>
+            {#if store.folders.length > 8}
+              <button class="ghost icon" class:on={findFolder} title="Find a folder" aria-label="Find a folder" onclick={toggleFind}><Icon name="search" size={13} /></button>
+            {/if}
+            {#if store.folders.some((f) => f.parent_id != null)}
+              <button class="ghost icon" title={anyOpen ? "Collapse all" : "Expand all"} aria-label={anyOpen ? "Collapse all" : "Expand all"} onclick={() => store.setAllFoldersOpen(!anyOpen)}>
+                <Icon name={anyOpen ? "chevron" : "chevron-down"} size={13} />
+              </button>
+            {/if}
+          </span>
+          <button class="ghost icon" title="New folder" aria-label="New folder" onclick={() => newFolder(null)}><Icon name="plus" size={14} /></button>
+        </span>
+      </div>
+      {#if !fold.folders}
+        {#if findFolder}
+          <input id="find-folder" class="filter" type="text" placeholder="Find a folder" bind:value={folderFilter} onkeydown={(e) => e.key === "Escape" && toggleFind()} />
+        {/if}
+        {#if filteredFolders}
+          {#each filteredFolders as f (f.id)}
+            <FolderNode folder={f} children={new Map()} depth={0} oncontext={folderMenu} label={store.folderPath(f.id)} />
+          {:else}
+            <div class="empty faint">No folder matches</div>
+          {/each}
+        {:else}
+          {#each children.get(null) ?? [] as f (f.id)}
+            <FolderNode folder={f} {children} depth={0} oncontext={folderMenu} />
+          {:else}
+            <div class="empty faint">No folders yet. Click + to make one, then drag memes onto it.</div>
+          {/each}
+        {/if}
+      {/if}
+    </section>
+
+    {#if store.saved.length}
+      <section>
+        <div class="head">{@render title("smart", "Smart folders")}</div>
+        {#if !fold.smart}
+          {#each store.saved as s (s.id)}
+            <button
+              class="row"
+              class:active={store.effectiveQuery === s.query && store.folderId == null}
+              title={s.query}
+              onclick={() => runSaved(s.query)}
+              oncontextmenu={(e) => savedMenu(e, s)}
+            >
+              <Icon name="bookmark" size={16} />
+              <span class="label">{s.name}</span>
+            </button>
+          {/each}
+        {/if}
+      </section>
+    {/if}
+
+    <section>
+      <div class="head">{@render title("tags", "Tags")}</div>
+      {#if !fold.tags}
+        {#if showAllTags && store.tags.length > TAGS}
+          <input class="filter" type="text" placeholder="Find a tag" bind:value={tagFilter} />
+        {/if}
+        <div class="chips">
+          {#each shownTags as t (t.id)}
+            <button
+              class="chip"
+              class:active={store.query.includes(tagQuery(t.name))}
+              title="{t.count.toLocaleString()} {t.count === 1 ? 'meme' : 'memes'}"
+              onclick={() => toggleTag(t.name)}
+              oncontextmenu={(e) => tagMenu(e, t)}
+            >{t.name}</button>
+          {:else}
+            <div class="empty faint">{tagFilter ? "No tag matches" : "Tags you add show up here"}</div>
+          {/each}
+          {#if store.tags.length > TAGS}
+            <button class="chip more" onclick={() => { showAllTags = !showAllTags; tagFilter = ""; }}>
+              {showAllTags ? "Show fewer" : `+${store.tags.length - TAGS} more`}
+            </button>
+          {/if}
+        </div>
+      {/if}
+    </section>
+  </div>
+
+  <div class="foot">
+    <button class="row" aria-expanded={tidyOpen} onclick={() => toggleFold("tidy")}>
+      <Icon name="sparkles" size={16} />
+      <span class="label">Tidy up</span>
+      <span class="tw" class:open={tidyOpen}><Icon name="chevron" size={12} /></span>
+    </button>
+    {#if tidyOpen}
+      <div class="sub">
+        {#each VIEWS.filter((v) => v.group === "tidy") as v (v.id)}
+          {@render viewRow(v)}
+        {/each}
+        <button class="row" class:active={store.duplicatesOpen} onclick={() => (store.duplicatesOpen = true)} title="Memes that look like the same picture: keep one, the rest go to the trash">
+          <Icon name="copy" size={16} />
+          <span class="label">Duplicates</span>
+          <span class="count">{store.duplicates.length || ""}</span>
+        </button>
+      </div>
+    {/if}
     {#each VIEWS.filter((v) => v.group === "trash") as v (v.id)}
       {@render viewRow(v)}
     {/each}
-  </section>
-
-  <section>
-    <div class="head" class:drop-target={rootOver} data-drop-folder="root" title={dragState.active && dragState.kind === "folder" ? "Drop here to move the folder to the top level" : undefined}>
-      <span>{rootOver ? "Top level" : "Folders"}</span>
-      <span class="head-actions">
-        {#if store.folders.some((f) => f.parent_id != null)}
-          <button class="ghost icon" title={anyOpen ? "Collapse all" : "Expand all"} onclick={() => store.setAllFoldersOpen(!anyOpen)}>
-            <Icon name={anyOpen ? "chevron" : "chevron-down"} size={13} />
-          </button>
-        {/if}
-        <button class="ghost icon" title="New folder" onclick={() => newFolder(null)}><Icon name="plus" size={14} /></button>
-      </span>
-    </div>
-    {#if store.folders.length > 8}
-      <input class="tag-filter" type="text" placeholder="Find folder" bind:value={folderFilter} onkeydown={(e) => e.key === "Escape" && (folderFilter = "")} />
-    {/if}
-    {#if filteredFolders}
-      {#each filteredFolders as f (f.id)}
-        <FolderNode folder={f} children={new Map()} depth={0} oncontext={folderMenu} label={store.folderPath(f.id)} />
-      {:else}
-        <div class="empty faint">No folder matches</div>
-      {/each}
-    {:else}
-      {#each children.get(null) ?? [] as f (f.id)}
-        <FolderNode folder={f} {children} depth={0} oncontext={folderMenu} />
-      {:else}
-        <div class="empty faint">No folders yet. Click + to make one, then drag memes onto it.</div>
-      {/each}
-    {/if}
-  </section>
-
-  {#if store.saved.length}
-    <section>
-      <div class="head"><span>Smart folders</span></div>
-      {#each store.saved as s (s.id)}
-        <button
-          class="row"
-          class:active={store.effectiveQuery === s.query && store.folderId == null}
-          title={s.query}
-          onclick={() => runSaved(s.query)}
-          oncontextmenu={(e) => savedMenu(e, s)}
-        >
-          <Icon name="bookmark" size={15} />
-          <span class="label">{s.name}</span>
-        </button>
-      {/each}
-    </section>
-  {/if}
-
-  <section class="tags">
-    <div class="head"><span>Tags</span><span class="faint">{store.tags.length}</span></div>
-    {#if store.tags.length > 12}
-      <input class="tag-filter" type="text" placeholder="Filter tags" bind:value={tagFilter} />
-    {/if}
-    <div class="chips">
-      {#each shownTags as t (t.id)}
-        <button
-          class="chip"
-          class:active={store.query.includes(tagQuery(t.name))}
-          onclick={() => store.setQuery(tagQuery(t.name))}
-          oncontextmenu={(e) => tagMenu(e, t)}
-        >
-          {t.name}<span class="faint">{t.count}</span>
-        </button>
-      {:else}
-        <div class="empty faint">Tags you add show up here</div>
-      {/each}
-    </div>
-    {#if !tagFilter && store.tags.length > 40}
-      <button class="ghost more" onclick={() => (showAllTags = !showAllTags)}>
-        {showAllTags ? "Show fewer" : `Show all ${store.tags.length}`}
-      </button>
-    {/if}
-  </section>
+  </div>
 </aside>
 
 {#if menu}
@@ -307,54 +360,103 @@
   aside {
     background: var(--bg-1);
     border-right: 1px solid var(--line);
-    overflow-y: auto;
-    padding: 10px 8px 24px;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
   }
-  section {
-    margin-bottom: 16px;
+  .scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 12px 8px 12px;
+  }
+  .foot {
+    flex: none;
+    padding: 6px 8px;
+    border-top: 1px solid var(--line);
+  }
+  .sub {
+    padding-left: 14px;
   }
   section + section {
-    padding-top: 12px;
-    border-top: 1px solid var(--line);
+    margin-top: 18px;
   }
   .head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    height: 26px;
-    padding: 0 4px 0 8px;
+    height: 28px;
+    padding-right: 2px;
     margin-bottom: 2px;
-    font: 600 10.5px/1 var(--mono);
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--text-3);
     border: 1px dashed transparent;
     border-radius: var(--radius);
+  }
+  .title {
+    padding: 0 8px;
+    height: 24px;
+    background: none;
+    border: none;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-3);
+  }
+  .title:hover:not(:disabled) {
+    background: none;
+    color: var(--text-2);
+  }
+  .tw {
+    display: inline-grid;
+    color: var(--text-3);
+    transition: transform 0.14s var(--ease);
+  }
+  .tw.open {
+    transform: rotate(90deg);
+  }
+  .title .tw {
+    opacity: 0;
+  }
+  .title:hover .tw,
+  .title:focus-visible .tw,
+  .title .tw:not(.open) {
+    opacity: 1;
   }
   .head.drop-target {
     border-color: var(--accent-line);
     background: var(--accent-soft);
+  }
+  .head.drop-target .title {
     color: var(--accent-text);
   }
-  .head-actions {
+  .head-actions,
+  .quiet {
     display: flex;
-    gap: 0;
+  }
+  /* Only the + stays; the rest shows when you're here. */
+  .quiet {
+    opacity: 0;
+    transition: opacity 0.12s var(--ease);
+  }
+  section:hover .quiet,
+  .head:focus-within .quiet,
+  .quiet.show {
+    opacity: 1;
   }
   .head-actions button {
-    padding: 4px 5px;
+    padding: 5px;
     color: var(--text-3);
   }
-  .head-actions button:hover {
+  .head-actions button:hover,
+  .head-actions button.on {
     color: var(--text);
   }
   .row {
-    position: relative;
     width: 100%;
-    height: 28px;
+    height: 30px;
     background: transparent;
     border: 1px solid transparent;
     justify-content: flex-start;
-    gap: 9px;
+    gap: 10px;
     padding: 0 8px;
     border-radius: var(--radius);
     color: var(--text-2);
@@ -372,17 +474,7 @@
     background: var(--accent-soft);
     color: var(--text);
   }
-  .row.active::before {
-    content: "";
-    position: absolute;
-    left: -8px;
-    top: 6px;
-    bottom: 6px;
-    width: 2px;
-    border-radius: 0 2px 2px 0;
-    background: var(--accent);
-  }
-  .row.active :global(svg) {
+  .row.active > :global(svg) {
     color: var(--accent);
   }
   .row.drop-target {
@@ -400,15 +492,12 @@
     font: 11px var(--mono);
     color: var(--text-3);
   }
-  .row.active .count {
-    color: var(--text-2);
-  }
   .empty {
-    padding: 4px 10px;
+    padding: 4px 8px;
     font-size: 12px;
     line-height: 1.5;
   }
-  .tag-filter {
+  .filter {
     width: calc(100% - 8px);
     margin: 2px 4px 8px;
     padding: 4px 8px;
@@ -417,39 +506,29 @@
   .chips {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px;
-    padding: 0 4px;
+    gap: 5px;
+    padding: 2px 8px 0;
   }
   .chip {
-    height: 22px;
-    padding: 0 7px;
-    border-radius: var(--radius-sm);
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 12px;
     font-size: 12px;
     background: var(--bg-2);
     border-color: transparent;
     color: var(--text-2);
-    gap: 6px;
-  }
-  .chip span {
-    font: 10.5px var(--mono);
   }
   .chip:hover:not(:disabled) {
     color: var(--text);
-    border-color: var(--line-strong);
+    border-color: transparent;
   }
   .chip.active {
     background: var(--accent-soft);
     border-color: var(--accent-line);
     color: var(--accent-text);
   }
-  .chip.active span {
-    color: var(--accent-text);
-    opacity: 0.7;
-  }
-  .more {
-    margin: 8px 4px 0;
-    padding: 3px 6px;
-    font-size: 12px;
-    color: var(--text-2);
+  .chip.more {
+    background: none;
+    color: var(--text-3);
   }
 </style>

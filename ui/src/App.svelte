@@ -282,21 +282,25 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="app">
-  <TopBar
-    onImport={pickFiles}
-    onNewText={() => {
-      textDialogBody = "";
-      textDialogOpen = true;
-    }}
-    onLink={addFromLink}
-  />
   <div class="body">
     <Sidebar />
-    <main>
-      <LocationBar />
-      <div class="gridwrap"><Grid onImport={pickFiles} /></div>
-    </main>
-    <Detail />
+    <div class="right">
+      <TopBar
+        onImport={pickFiles}
+        onNewText={() => {
+          textDialogBody = "";
+          textDialogOpen = true;
+        }}
+        onLink={addFromLink}
+      />
+      <div class="content">
+        <main>
+          <LocationBar />
+          <div class="gridwrap"><Grid onImport={pickFiles} /></div>
+        </main>
+        <Detail />
+      </div>
+    </div>
   </div>
   <StatusBar />
 </div>
@@ -353,12 +357,22 @@
 <style>
   .app {
     display: grid;
-    grid-template-rows: auto 1fr auto;
+    grid-template-rows: minmax(0, 1fr) auto;
     height: 100%;
   }
   .body {
     display: grid;
-    grid-template-columns: 240px 1fr auto;
+    grid-template-columns: 232px minmax(0, 1fr);
+    min-height: 0;
+  }
+  .right {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    min-height: 0;
+  }
+  .content {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     min-height: 0;
   }
   main {
