@@ -259,6 +259,10 @@ pub async fn gif_pick(app: AppHandle, state: State<'_, AppState>, id: String, mo
             clipboard::set_files(&[files.mp4(&g, g.favorite).await?])?;
             "mp4"
         }
+        GifFormat::WhatsApp => {
+            clipboard::set_files(&[for_whatsapp(&state.lib, &files.mp4(&g, g.favorite).await?)?])?;
+            "mp4"
+        }
         GifFormat::Link | GifFormat::Unknown if !g.url.is_empty() => {
             clipboard::set_text(&g.url)?;
             "link"
@@ -290,6 +294,8 @@ pub async fn gif_pick(app: AppHandle, state: State<'_, AppState>, id: String, mo
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum GifFormat {
     Mp4,
+    /// The same MP4 under a name that WhatsApp takes as a GIF (see `for_whatsapp`).
+    WhatsApp,
     Link,
     Gif,
     Picture,
@@ -301,12 +307,33 @@ pub enum GifFormat {
 pub fn gif_format(target: Target, mode: &str) -> GifFormat {
     match (mode, target) {
         ("picture", _) => GifFormat::Picture,
-        (_, Target::Chat) => GifFormat::Mp4,
+        // Shift+Enter: the plain MP4, which WhatsApp sends as a video.
+        ("file", Target::WhatsApp) => GifFormat::Mp4,
+        (_, Target::WhatsApp) => GifFormat::WhatsApp,
+        (_, Target::Telegram) => GifFormat::Mp4,
         ("file", _) => GifFormat::Gif,
         (_, Target::Discord) => GifFormat::Link,
         (_, Target::Other) => GifFormat::Gif,
         (_, Target::Unknown) => GifFormat::Unknown,
     }
+}
+
+/// The same MP4, named `.mp3`, which is how WhatsApp Web takes it as a GIF. It sends every file
+/// with a `video/…` type through a converter that ignores the `loop` box and always says "not a
+/// GIF". Files with an `audio/…` type go to its older checker, which looks inside, sees a video
+/// with the `loop` box and calls it a GIF. The browser gets the type from the file's name (not
+/// every one knows `.m4a`).
+pub fn for_whatsapp(lib: &Library, mp4: &Path) -> CmdResult<PathBuf> {
+    let name = Path::new(mp4.file_name().unwrap_or_default()).with_extension("mp3");
+    let dst = lib.root().join("cache").join("gifs").join(name);
+    if !dst.is_file() {
+        std::fs::create_dir_all(dst.parent().unwrap_or(Path::new(".")))?;
+        // A second name for the same file; a copy where the disk can't do that.
+        if std::fs::hard_link(mp4, &dst).is_err() {
+            std::fs::copy(mp4, &dst)?;
+        }
+    }
+    Ok(dst)
 }
 
 /// An MP4 of a GIF meme, for chat apps (made once, then kept in `cache/mp4`).
@@ -327,10 +354,10 @@ pub async fn meme_as_mp4(state: &AppState, id: i64) -> CmdResult<PathBuf> {
     Ok(dst)
 }
 
-/// Copy a GIF meme as an MP4: WhatsApp plays it (a pasted .gif becomes a still picture there).
+/// Copy a GIF meme for WhatsApp (a pasted .gif becomes a still picture there).
 #[tauri::command]
 pub async fn copy_gif_mp4(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    clipboard::set_files(&[meme_as_mp4(&state, id).await?])?;
+    clipboard::set_files(&[for_whatsapp(&state.lib, &meme_as_mp4(&state, id).await?)?])?;
     state.lib.mark_used(&[id])?;
     Ok(())
 }
@@ -353,14 +380,32 @@ mod tests {
 
     #[test]
     fn each_app_gets_the_format_it_plays() {
-        assert_eq!(gif_format(Target::Chat, "link"), GifFormat::Mp4);
-        assert_eq!(gif_format(Target::Chat, "file"), GifFormat::Mp4);
+        assert_eq!(gif_format(Target::WhatsApp, "link"), GifFormat::WhatsApp);
+        assert_eq!(gif_format(Target::WhatsApp, "file"), GifFormat::Mp4);
+        assert_eq!(gif_format(Target::Telegram, "link"), GifFormat::Mp4);
+        assert_eq!(gif_format(Target::Telegram, "file"), GifFormat::Mp4);
         assert_eq!(gif_format(Target::Discord, "link"), GifFormat::Link);
         assert_eq!(gif_format(Target::Discord, "file"), GifFormat::Gif);
         assert_eq!(gif_format(Target::Other, "link"), GifFormat::Gif);
         assert_eq!(gif_format(Target::Unknown, "link"), GifFormat::Unknown);
-        for t in [Target::Chat, Target::Discord, Target::Other, Target::Unknown] {
+        for t in [Target::WhatsApp, Target::Telegram, Target::Discord, Target::Other, Target::Unknown] {
             assert_eq!(gif_format(t, "picture"), GifFormat::Picture);
         }
+    }
+
+    #[test]
+    fn whatsapp_gets_the_same_file_under_another_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        let mp4 = dir.path().join("abc.mp4");
+        std::fs::write(&mp4, b"frames").unwrap();
+        for _ in 0..2 {
+            let out = for_whatsapp(&lib, &mp4).unwrap_or_else(|e| panic!("{}", e.0));
+            assert_eq!(out.file_name().unwrap(), "abc.mp3");
+            assert_eq!(std::fs::read(&out).unwrap(), b"frames");
+        }
+        // Unstarring removes the .mp4; the copy on the clipboard still works.
+        std::fs::remove_file(&mp4).unwrap();
+        assert!(dir.path().join("cache/gifs/abc.mp3").is_file());
     }
 }

@@ -210,7 +210,7 @@ export const api = {
   gifSearch: (query: string) => invoke<Gif[]>("gif_search", { query }),
   gifFavorite: (id: string, on: boolean) => invoke<void>("gif_favorite", { id, on }),
   gifPick: (id: string, mode: "link" | "file" | "picture") => invoke<"link" | "file" | "mp4" | "picture">("gif_pick", { id, mode }),
-  /** Copy a GIF meme as an MP4, which WhatsApp plays (it makes a still of a .gif). */
+  /** Copy a GIF meme as the file WhatsApp takes as a GIF (it makes a still of a .gif). */
   copyGifMp4: (id: number) => invoke<void>("copy_gif_mp4", { id }),
   revealItem: (id: number) => invoke<void>("reveal_item", { id }),
   /** Tags on any of these memes, with how many of them have each. */

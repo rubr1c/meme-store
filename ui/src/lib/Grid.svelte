@@ -207,7 +207,7 @@
             ...(many
               ? []
               : [{ label: it.kind === "video" ? "Copy picture (a frame)" : "Copy as picture", icon: "image", hint: "Ctrl+Shift+C", action: () => actions.copyImage(it.id) }]),
-            ...(!many && it.kind === "gif" ? [{ label: "Copy as MP4 (for WhatsApp)", icon: "gif", action: () => actions.copyGifMp4(it.id) }] : []),
+            ...(!many && it.kind === "gif" ? [{ label: "Copy for WhatsApp", icon: "gif", action: () => actions.copyGifMp4(it.id) }] : []),
             ...(!many && store.tooBigForDiscord(it)
               ? [{ label: `Copy for Discord (shrink to ${store.discordMb} MB)`, icon: "discord", action: () => actions.copyForDiscord(it.id) }]
               : []),

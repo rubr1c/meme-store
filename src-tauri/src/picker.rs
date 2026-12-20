@@ -157,8 +157,10 @@ pub async fn picker_pick(app: AppHandle, state: State<'_, AppState>, id: i64, mo
     let copied = if item.summary.kind == Kind::Text {
         crate::clipboard::set_text(&item.text_body)?;
         "text"
-    } else if item.summary.kind == Kind::Gif && gif_format(paste_target(), &mode) == GifFormat::Mp4 {
-        crate::clipboard::set_files(&[crate::gifs::meme_as_mp4(&state, id).await?])?;
+    } else if let (Kind::Gif, format @ (GifFormat::Mp4 | GifFormat::WhatsApp)) = (item.summary.kind, gif_format(paste_target(), &mode)) {
+        let mp4 = crate::gifs::meme_as_mp4(&state, id).await?;
+        let file = if format == GifFormat::WhatsApp { crate::gifs::for_whatsapp(&state.lib, &mp4)? } else { mp4 };
+        crate::clipboard::set_files(&[file])?;
         "mp4"
     } else {
         // Apps other than Discord get the GIF itself: a link is only text there.
@@ -223,8 +225,11 @@ pub async fn finish_pick(app: AppHandle, state: &AppState) -> CmdResult<()> {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Target {
-    /// WhatsApp and Telegram: they play MP4s as GIFs.
-    Chat,
+    // The picker's hints are the same for both.
+    #[serde(rename = "chat")]
+    WhatsApp,
+    #[serde(rename = "chat")]
+    Telegram,
     Discord,
     Other,
     /// No app, or Meme Store itself.
@@ -283,8 +288,11 @@ fn target_of(exe: &str, title: &str) -> Target {
     ];
     let name = exe.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
-    if name.starts_with("whatsapp") || name.starts_with("telegram") || name == "ayugram" {
-        return Target::Chat;
+    if name.starts_with("whatsapp") {
+        return Target::WhatsApp;
+    }
+    if name.starts_with("telegram") || name == "ayugram" {
+        return Target::Telegram;
     }
     if name.starts_with("discord") || name == "vesktop" {
         return Target::Discord;
@@ -292,8 +300,11 @@ fn target_of(exe: &str, title: &str) -> Target {
     if BROWSERS.contains(&name) {
         // Unread counts come first: "(3) WhatsApp", "• Discord | #memes".
         let title = title.trim_start_matches(|c: char| !c.is_alphabetic());
-        if title.starts_with("WhatsApp") || title.starts_with("Telegram") {
-            return Target::Chat;
+        if title.starts_with("WhatsApp") {
+            return Target::WhatsApp;
+        }
+        if title.starts_with("Telegram") {
+            return Target::Telegram;
         }
         if title.starts_with("Discord") {
             return Target::Discord;
@@ -353,16 +364,16 @@ mod tests {
     fn knows_the_app_it_was_opened_from() {
         let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
         for (exe, title, expected) in [
-            (chrome, "WhatsApp - Google Chrome", Target::Chat),
-            (chrome, "(3) WhatsApp - Google Chrome", Target::Chat),
-            (r"C:\Program Files\Mozilla Firefox\firefox.exe", "(12) WhatsApp — Mozilla Firefox", Target::Chat),
-            (chrome, "Telegram Web - Google Chrome", Target::Chat),
+            (chrome, "WhatsApp - Google Chrome", Target::WhatsApp),
+            (chrome, "(3) WhatsApp - Google Chrome", Target::WhatsApp),
+            (r"C:\Program Files\Mozilla Firefox\firefox.exe", "(12) WhatsApp — Mozilla Firefox", Target::WhatsApp),
+            (chrome, "Telegram Web - Google Chrome", Target::Telegram),
             (chrome, "• Discord | #memes | edit - Google Chrome", Target::Discord),
             (chrome, "How to use WhatsApp on a PC - Google Chrome", Target::Other),
             (chrome, "Instagram • Messages - Google Chrome", Target::Other),
-            (r"C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop\WhatsApp.Root.exe", "", Target::Chat),
-            (r"C:\Windows\System32\ApplicationFrameHost.exe", "WhatsApp", Target::Chat),
-            (r"D:\Telegram Desktop\Telegram.exe", "Mum", Target::Chat),
+            (r"C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop\WhatsApp.Root.exe", "", Target::WhatsApp),
+            (r"C:\Windows\System32\ApplicationFrameHost.exe", "WhatsApp", Target::WhatsApp),
+            (r"D:\Telegram Desktop\Telegram.exe", "Mum", Target::Telegram),
             (r"C:\Users\me\AppData\Local\Discord\app-1.0\Discord.exe", "#memes | edit - Discord", Target::Discord),
             (r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code\Code.exe", "discord.rs - meme-store", Target::Other),
             ("", "", Target::Other),

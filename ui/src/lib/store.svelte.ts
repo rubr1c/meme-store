@@ -551,16 +551,16 @@ export const actions = {
       clearTimeout(slow);
     }
   },
-  /** Copy a GIF as an MP4: WhatsApp makes a still picture of a pasted .gif. */
+  /** Copy a GIF so that WhatsApp plays it: it makes a still picture of a pasted .gif. */
   async copyGifMp4(id: number) {
-    const slow = setTimeout(() => toast("Making the MP4…", "info", 60000), 250);
+    const slow = setTimeout(() => toast("Making it for WhatsApp…", "info", 60000), 250);
     try {
       await api.copyGifMp4(id);
-      dropToastsLike("Making the MP4");
-      toast("Copied as MP4 — paste it in WhatsApp", "success");
+      dropToastsLike("Making it for WhatsApp");
+      toast("Copied — paste it in WhatsApp", "success");
       usedSomething();
     } catch (e) {
-      dropToastsLike("Making the MP4");
+      dropToastsLike("Making it for WhatsApp");
       toast(String(e), "error");
     } finally {
       clearTimeout(slow);
