@@ -67,6 +67,8 @@ class AppStore {
   tagMode = $state(false);
   /** The video open in the editor. */
   editId = $state<number | null>(null);
+  /** The meme that is getting text on it (MemeMaker.svelte). */
+  textId = $state<number | null>(null);
   /** Memes whose tags are being edited in the tag dialog (T). */
   tagIds = $state<number[] | null>(null);
 
@@ -222,7 +224,7 @@ class AppStore {
    */
   async backgroundRefresh(mine = false) {
     this.refreshSidebarSoon();
-    const open = this.viewerId != null || this.tagIds != null || this.tagMode || this.editId != null;
+    const open = this.viewerId != null || this.tagIds != null || this.tagMode || this.editId != null || this.textId != null;
     const busy = open || this.scrolled || (!mine && (this.picking || this.selected.size > 1));
     if (!busy) return this.search();
     const probe = Math.min(60, this.items.length);
@@ -551,7 +553,7 @@ export const actions = {
       clearTimeout(slow);
     }
   },
-  /** Copy a GIF so that WhatsApp plays it: it makes a still picture of a pasted .gif. */
+  /** Copy a GIF (or a video, as a GIF) so that WhatsApp plays it: it makes a still picture of a pasted .gif. */
   async copyGifMp4(id: number) {
     const slow = setTimeout(() => toast("Making it for WhatsApp…", "info", 60000), 250);
     try {

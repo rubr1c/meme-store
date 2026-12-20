@@ -425,23 +425,24 @@
 
   async function save(replace: boolean) {
     if (!item || saving != null) return;
+    const from = id; // the prop is empty once the editor is closed (Undo)
     if (!changed) return toast("Nothing changed yet", "info");
     video?.pause();
     saving = 0;
     const keep = clips.map((c) => [Math.round(c.a * 1000), Math.round(c.b * 1000)] as [number, number]);
     const box = cropped && vw && vh ? ([Math.round(crop.x * vw), Math.round(crop.y * vh), cropPx.w, cropPx.h] as [number, number, number, number]) : null;
     try {
-      const r = await api.editVideo(id, { keep, mute, crop: box, speed }, replace);
-      if (store.viewerId === id && replace) store.viewerId = r.id;
+      const r = await api.editVideo(from, { keep, mute, crop: box, speed }, replace);
+      if (store.viewerId === from && replace) store.viewerId = r.id;
       store.editId = null;
       await store.refreshAll();
       const where = item.on_discord ? " It uploads to Discord in the background." : "";
       toast(replace ? `Saved the edit.${where}` : `Saved as a new meme.${where}`, "success", 8000, {
         label: "Undo",
         run: async () => {
-          if (replace) await api.restoreItems([id]);
+          if (replace) await api.restoreItems([from]);
           await api.trashItems([r.id]);
-          if (store.viewerId === r.id) store.viewerId = replace ? id : null;
+          if (store.viewerId === r.id) store.viewerId = replace ? from : null;
           await store.refreshAll();
         },
       });

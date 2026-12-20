@@ -326,7 +326,7 @@ mockIPC(
       case "picker_pick":
         usedAt.set(args.id, Date.now());
         console.info("mock: picked", args.id, args.mode);
-        return args.mode;
+        return later(() => args.mode, args.mode === "gif" ? 1200 : 0);
       case "picker_target":
         return gifTarget;
       case "gif_home":
@@ -397,6 +397,17 @@ mockIPC(
         items.push({ ...src, id, source_name: src.source_name.replace(/\.\w+$/, "") + " (edited).mp4", duration_ms: ms, folders: [...src.folders], tags: src.tags.map((t) => ({ ...t })), size: Math.round(src.size * 0.5) });
         if (args.replace) trashed.set(args.id, Date.now());
         return { id, replaced: args.replace };
+      }
+      case "add_text": {
+        const src = items.find((i) => i.id === args.id)!;
+        (window as any).lastOverlay = args; // to look at from the console
+        for (let p = 0; p <= 1; p += 0.25) {
+          await new Promise((r) => setTimeout(r, 120));
+          emit("edit-progress", { id: args.id, progress: p });
+        }
+        const id = Math.max(...items.map((i) => i.id)) + 1;
+        items.push({ ...src, id, source_name: src.source_name.replace(/\.\w+$/, "") + ` (meme).${src.ext}`, width: args.w, height: args.h + args.bar, on_discord: false, folders: [...src.folders], tags: src.tags.map((t) => ({ ...t })) });
+        return id;
       }
       case "copy_for_discord": {
         const it = items.find((i) => i.id === args.id)!;

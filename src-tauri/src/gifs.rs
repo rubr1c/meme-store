@@ -25,6 +25,8 @@ const TRENDING_FRESH: Duration = Duration::from_secs(10 * 60);
 const CACHE_DAYS: u64 = 7;
 /// No limit, really: only there because the shrinker wants one.
 const ANY_SIZE: u64 = 200 * 1024 * 1024;
+/// How big a GIF made from a video may get, outside Discord.
+const OTHER_APPS_MB: u64 = 20;
 
 /// What the last searches found, so the UI only ever names a GIF by its id.
 #[derive(Default)]
@@ -311,7 +313,7 @@ pub fn gif_format(target: Target, mode: &str) -> GifFormat {
         ("file", Target::WhatsApp) => GifFormat::Mp4,
         (_, Target::WhatsApp) => GifFormat::WhatsApp,
         (_, Target::Telegram) => GifFormat::Mp4,
-        ("file", _) => GifFormat::Gif,
+        ("file" | "gif", _) => GifFormat::Gif,
         (_, Target::Discord) => GifFormat::Link,
         (_, Target::Other) => GifFormat::Gif,
         (_, Target::Unknown) => GifFormat::Unknown,
@@ -336,25 +338,68 @@ pub fn for_whatsapp(lib: &Library, mp4: &Path) -> CmdResult<PathBuf> {
     Ok(dst)
 }
 
-/// An MP4 of a GIF meme, for chat apps (made once, then kept in `cache/mp4`).
+/// A GIF or video meme as a silent MP4, for chat apps that show those as GIFs. Made once, then
+/// kept in `cache/mp4` for a while.
 pub async fn meme_as_mp4(state: &AppState, id: i64) -> CmdResult<PathBuf> {
     let item = state.lib.get_item(id)?;
     let (src, kind) = state.lib.media_path(id)?.ok_or_else(|| CmdError("this meme's file is missing".into()))?;
-    if kind != Kind::Gif {
-        return Err(CmdError("not a GIF".into()));
-    }
+    let make = match kind {
+        Kind::Gif => meme_media::gifmp4::gif_to_mp4,
+        Kind::Video => meme_media::gifmp4::video_to_gif_mp4,
+        _ => return Err(CmdError("only GIFs and videos can be sent as a GIF".into())),
+    };
     let hash = item.hash.unwrap_or_default();
     let dst = state.lib.root().join("cache").join("mp4").join(format!("{}.mp4", &hash[..hash.len().min(16)]));
     if dst.is_file() {
         return Ok(dst);
     }
-    let ff = state.ffmpeg.clone().ok_or_else(|| CmdError("ffmpeg is needed to turn a GIF into an MP4".into()))?;
+    let ff = state.ffmpeg.clone().ok_or_else(|| CmdError("ffmpeg is needed to make a GIF".into()))?;
+    if kind == Kind::Video {
+        short_enough(item.summary.duration_ms)?;
+    }
     let to = dst.clone();
-    tokio::task::spawn_blocking(move || meme_media::gifmp4::gif_to_mp4(&ff, &src, &to)).await.map_err(join_error)??;
+    tokio::task::spawn_blocking(move || make(&ff, &src, &to)).await.map_err(join_error)??;
     Ok(dst)
 }
 
-/// Copy a GIF meme for WhatsApp (a pasted .gif becomes a still picture there).
+/// A video meme as a real `.gif`, for apps that know those. It fits Discord's limit when it goes
+/// there. Kept like the MP4s.
+pub async fn video_as_gif(state: &AppState, id: i64, target: Target) -> CmdResult<PathBuf> {
+    let item = state.lib.get_item(id)?;
+    let (src, _) = state.lib.media_path(id)?.ok_or_else(|| CmdError("this meme's file is missing".into()))?;
+    let mb = if target == Target::Discord { crate::commands::discord_copy_mb(&state.lib) } else { OTHER_APPS_MB };
+    let hash = item.hash.unwrap_or_default();
+    let stem = format!("{}-{mb}mb", &hash[..hash.len().min(16)]);
+    let dir = state.lib.root().join("cache").join("mp4");
+    let dst = dir.join(format!("{stem}.gif"));
+    if dst.is_file() {
+        return Ok(dst);
+    }
+    short_enough(item.summary.duration_ms)?;
+    let (ff, to) = (state.ffmpeg.clone(), dst.clone());
+    let tmp = state.lib.storage.tmp_path("video-gif");
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let made = meme_media::shrink::shrink_to_fit(ff.as_ref(), &src, MediaKind::Gif, mb * 1_048_576, &tmp, &stem)?;
+        std::fs::create_dir_all(&dir)?;
+        Ok(std::fs::rename(made, &to)?)
+    })
+    .await
+    .map_err(join_error)??;
+    Ok(dst)
+}
+
+/// Long videos make huge GIFs that nobody can stop or skip through.
+fn short_enough(duration_ms: Option<i64>) -> CmdResult<()> {
+    let ms = duration_ms.unwrap_or(0);
+    if ms > meme_media::gifmp4::GIF_MAX_MS {
+        let s = ms / 1000;
+        return Err(CmdError(format!("This video is {}:{:02} long, and a GIF can be 1 minute at most. Trim it first (E).", s / 60, s % 60)));
+    }
+    Ok(())
+}
+
+/// Copy a GIF or video meme so that WhatsApp sends it as a GIF (a pasted .gif becomes a still
+/// picture there).
 #[tauri::command]
 pub async fn copy_gif_mp4(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     clipboard::set_files(&[for_whatsapp(&state.lib, &meme_as_mp4(&state, id).await?)?])?;
@@ -362,11 +407,10 @@ pub async fn copy_gif_mp4(state: State<'_, AppState>, id: i64) -> CmdResult<()> 
     Ok(())
 }
 
-/// Remove old downloads of GIFs that aren't favorites.
+/// Remove old downloads of GIFs that aren't favorites, and old copies made for other apps.
 pub fn clean_cache(root: &Path) {
-    let Ok(rd) = std::fs::read_dir(root.join("cache").join("gifs")) else { return };
     let old = Duration::from_secs(CACHE_DAYS * 24 * 60 * 60);
-    for e in rd.flatten() {
+    for e in ["gifs", "mp4"].iter().filter_map(|d| std::fs::read_dir(root.join("cache").join(d)).ok()).flat_map(|rd| rd.flatten()) {
         let age = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
         if age.is_some_and(|a| a > old) {
             let _ = std::fs::remove_file(e.path());
@@ -388,6 +432,14 @@ mod tests {
         assert_eq!(gif_format(Target::Discord, "file"), GifFormat::Gif);
         assert_eq!(gif_format(Target::Other, "link"), GifFormat::Gif);
         assert_eq!(gif_format(Target::Unknown, "link"), GifFormat::Unknown);
+        // Ctrl+Enter: a video as a GIF.
+        assert_eq!(gif_format(Target::WhatsApp, "gif"), GifFormat::WhatsApp);
+        assert_eq!(gif_format(Target::Telegram, "gif"), GifFormat::Mp4);
+        for t in [Target::Discord, Target::Other, Target::Unknown] {
+            assert_eq!(gif_format(t, "gif"), GifFormat::Gif);
+        }
+        assert!(short_enough(Some(60_000)).is_ok() && short_enough(None).is_ok());
+        assert!(short_enough(Some(95_000)).unwrap_err().0.contains("1:35"));
         for t in [Target::WhatsApp, Target::Telegram, Target::Discord, Target::Other, Target::Unknown] {
             assert_eq!(gif_format(t, "picture"), GifFormat::Picture);
         }

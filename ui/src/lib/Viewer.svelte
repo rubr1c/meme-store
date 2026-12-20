@@ -150,6 +150,7 @@
     else if (k === "i" && !ctrl) toggleInfo();
     else if (k === "t" && !ctrl && item) actions.addTags([item.id]);
     else if (k === "e" && !ctrl && item?.kind === "video" && store.view !== "trash") openEditor();
+    else if (k === "c" && !ctrl && !e.shiftKey && item && item.kind !== "text" && store.view !== "trash") openMaker();
     else if ((e.key === "+" || e.key === "=") && !ctrl) zoomTo(scale * 1.25);
     else if (e.key === "-" && !ctrl) zoomTo(scale / 1.25);
     else if (e.key === "0" && !ctrl) zoomTo(1);
@@ -169,6 +170,12 @@
     store.editId = item.id;
   }
 
+  function openMaker() {
+    if (!item) return;
+    video?.pause();
+    store.textId = item.id;
+  }
+
   function copyPicture() {
     if (!item) return;
     if (item.kind === "video" && video) actions.copyFrame(item.id, video.currentTime * 1000);
@@ -176,7 +183,7 @@
   }
 </script>
 
-<svelte:window onkeydowncapture={(e) => !store.tagIds && store.editId == null && onKey(e)} />
+<svelte:window onkeydowncapture={(e) => !store.tagIds && store.editId == null && store.textId == null && onKey(e)} />
 
 {#if item}
   <div class="viewer" class:info={showInfo} role="presentation" onpointerdown={(e) => e.target === e.currentTarget && (store.viewerId = null)}>
@@ -198,6 +205,9 @@
         </button>
         {#if item.kind === "video" && store.view !== "trash"}
           <button onclick={openEditor} title="Trim, cut out parts or remove the sound (E)"><Icon name="scissors" />Edit</button>
+        {/if}
+        {#if store.view !== "trash"}
+          <button onclick={openMaker} title="Put text on it, as a new meme (C)"><Icon name="type" />Add text</button>
         {/if}
       {/if}
       <button class="icon" class:fav={item.favorite} onclick={() => actions.toggleFavorite([item.id])} title="Favorite (F)"><Icon name="star" fill={item.favorite} /></button>

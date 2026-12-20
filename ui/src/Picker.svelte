@@ -25,6 +25,7 @@
   let recentCount = $state(0);
   let sel = $state(0);
   let busy = $state(false);
+  let makingGif = $state(false);
   let error = $state("");
   let hotkey = $state("");
   let autopaste = $state(true);
@@ -198,19 +199,24 @@
     input?.focus();
   }
 
-  async function pick(i: number, mode: "link" | "file" | "picture") {
+  type Mode = "link" | "file" | "picture" | "gif";
+  /** What a click or Enter means with these keys held. */
+  const modeOf = (e: { altKey: boolean; shiftKey: boolean; ctrlKey: boolean }): Mode => (e.altKey ? "picture" : e.shiftKey ? "file" : e.ctrlKey ? "gif" : "link");
+
+  async function pick(i: number, mode: Mode) {
     const it = finding ? gifs[i] : items[i];
     if (!it || busy) return;
     busy = true;
+    makingGif = mode === "gif" && "kind" in it && it.kind === "video";
     sel = i;
     try {
       error = "";
-      if (typeof it.id === "string") await api.gifPick(it.id, mode);
+      if (typeof it.id === "string") await api.gifPick(it.id, mode === "gif" ? "link" : mode);
       else await api.pickerPick(it.id, mode);
     } catch (e) {
       error = String(e);
     } finally {
-      busy = false;
+      busy = makingGif = false;
     }
   }
 
@@ -234,7 +240,7 @@
       setFilter(filter + (e.shiftKey ? -1 : 1));
     } else if (e.key === "Enter") {
       e.preventDefault();
-      pick(sel, e.altKey ? "picture" : e.shiftKey ? "file" : "link");
+      pick(sel, modeOf(e));
     } else if (finding && e.ctrlKey && e.key.toLowerCase() === "f") {
       e.preventDefault();
       star(currentGif);
@@ -342,7 +348,7 @@
       {#each s.gifs as g, k (g.id)}
         {@const i = start + k}
         <div class="tile" class:sel={i === sel} role="presentation" onpointermove={() => (sel = i)}>
-          <button class="hit" onclick={(e) => pick(i, e.altKey ? "picture" : e.shiftKey ? "file" : "link")} title={g.title} aria-label={g.title || "GIF"}>
+          <button class="hit" onclick={(e) => pick(i, modeOf(e))} title={g.title} aria-label={g.title || "GIF"}>
             {#if g.webp_path || g.webp}
               <img src={g.webp_path ? fileSrc(g.webp_path) : g.webp} alt="" loading="lazy" draggable="false" />
             {:else}
@@ -368,7 +374,7 @@
         class="tile"
         class:sel={i === sel}
         onpointermove={() => (sel = i)}
-        onclick={(e) => pick(i, e.altKey ? "picture" : e.shiftKey ? "file" : "link")}
+        onclick={(e) => pick(i, modeOf(e))}
         title={displayName(it)}
       >
         {#if it.kind === "text"}
@@ -421,10 +427,13 @@
   <footer>
     {#if error}
       <span class="err">{error}</span>
+    {:else if makingGif}
+      <span>Making the GIF…</span>
     {:else}
       <span><kbd>Enter</kbd> {enterHint}</span>
       <span><kbd>Shift</kbd>+<kbd>Enter</kbd> file</span>
       <span><kbd>Alt</kbd>+<kbd>Enter</kbd> picture</span>
+      {#if current?.kind === "video"}<span><kbd>Ctrl</kbd>+<kbd>Enter</kbd> as a GIF</span>{/if}
       {#if finding}<span><kbd>Ctrl</kbd>+<kbd>F</kbd> favorite</span>{/if}
       <span><kbd>Esc</kbd> close</span>
     {/if}

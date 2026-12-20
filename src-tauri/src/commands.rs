@@ -520,7 +520,7 @@ pub async fn open_url(url: String) -> CmdResult<()> {
 const KEY_DISCORD_COPY_MB: &str = "discord_copy_mb";
 const DEFAULT_DISCORD_COPY_MB: u64 = 10;
 
-fn discord_copy_mb(lib: &Library) -> u64 {
+pub(crate) fn discord_copy_mb(lib: &Library) -> u64 {
     lib.get_setting(KEY_DISCORD_COPY_MB)
         .ok()
         .flatten()
@@ -657,16 +657,60 @@ pub async fn edit_video(
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
     }
-    let stored = state.lib.storage.ingest_tmp(&tmp)?;
+    let id = add_made(&state, &item, &tmp, "edited", "mp4", replace)?;
+    Ok(EditResult { id, replaced: replace })
+}
+
+/// Add a file made from a meme as a new meme, with the original's folders, tags and so on.
+/// `what` goes in its name: "cat (edited).mp4".
+fn add_made(state: &AppState, item: &meme_core::models::ItemDetail, tmp: &std::path::Path, what: &str, ext: &str, replace: bool) -> CmdResult<i64> {
+    let stored = state.lib.storage.ingest_tmp(tmp)?;
     let base = if item.summary.source_name.trim().is_empty() { item.summary.title.clone() } else { item.summary.source_name.clone() };
     let stem = std::path::Path::new(&base).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let stem = stem.trim_end_matches(" (edited)").trim().to_string();
-    let name = format!("{} (edited).mp4", if stem.is_empty() { "video" } else { &stem });
+    let mark = format!(" ({what})");
+    let stem = stem.trim_end_matches(mark.as_str()).trim();
+    let name = format!("{}{mark}.{ext}", if stem.is_empty() { "meme" } else { stem });
     let added = state.lib.register_stored(&stored, &meme_core::library::AddOptions { source_name: Some(name), ..Default::default() })?;
-    state.lib.adopt_details(id, added.item_id, replace)?;
+    state.lib.adopt_details(item.summary.id, added.item_id, replace)?;
     crate::discord::queue_uploads_if_on(&state.lib);
     state.jobs_notify.notify_waiters();
-    Ok(EditResult { id: added.item_id, replaced: replace })
+    Ok(added.item_id)
+}
+
+/// Put text on a meme and save it as a new one. `overlay` is the text as the editor drew it: a
+/// see-through PNG (base64) of `w` × `h + bar`, where `w` × `h` is the meme's size in the result
+/// and `bar` the height of the caption bar above it. Emits `edit-progress` like `edit_video`.
+#[tauri::command]
+pub async fn add_text(app: AppHandle, state: State<'_, AppState>, id: i64, overlay: String, w: u32, h: u32, bar: u32) -> CmdResult<i64> {
+    use base64::Engine;
+    use tauri::Emitter;
+    let item = state.lib.get_item(id)?;
+    let (path, kind) = state.lib.media_path(id)?.ok_or_else(|| CmdError("this meme's file is missing".into()))?;
+    let kind = match kind {
+        Kind::Image => meme_media::MediaKind::Image,
+        Kind::Gif => meme_media::MediaKind::Gif,
+        Kind::Video => meme_media::MediaKind::Video,
+        Kind::Text => return Err(CmdError("text memes have no picture to write on".into())),
+    };
+    let png = base64::engine::general_purpose::STANDARD.decode(overlay).map_err(|e| CmdError(format!("reading the text: {e}")))?;
+    let stamp = now_ms();
+    let text = state.lib.storage.tmp_path(&format!("text-{id}-{stamp}.png"));
+    let tmp = state.lib.storage.tmp_path(&format!("meme-{id}-{stamp}"));
+    let (ff, emit, words, out) = (state.ffmpeg.clone(), app.clone(), text.clone(), tmp.clone());
+    let made = tokio::task::spawn_blocking(move || {
+        std::fs::write(&words, png)?;
+        let mut last = -1.0f32;
+        meme_media::caption::add_text(ff.as_ref(), &path, kind, meme_media::caption::Layout { w, h, bar }, &words, &out, |p| {
+            if p - last >= 0.02 || p >= 1.0 {
+                last = p;
+                let _ = emit.emit("edit-progress", serde_json::json!({ "id": id, "progress": p }));
+            }
+        })
+    })
+    .await
+    .map_err(|e| CmdError(e.to_string()));
+    let _ = std::fs::remove_file(&text);
+    add_made(&state, &item, &tmp, "meme", made??, false)
 }
 
 /// A strip of small frames across a video for the editor's timeline (made once, then cached).

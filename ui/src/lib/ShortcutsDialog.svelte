@@ -13,6 +13,7 @@
         ["T", "Tags"],
         ["Shift+T", "Tag mode: tag the memes shown one by one"],
         ["E", "Edit a video (trim, cut, sound)"],
+        ["C", "Add text (makes a new meme)"],
         ["F", "Favorite"],
         ["M", "Move to a folder"],
         ["A", "Add to more folders"],
@@ -41,6 +42,7 @@
         ["[ ]", "Slower / faster"],
         ["I", "Text, tags and folders"],
         ["E", "Edit the video"],
+        ["C", "Add text"],
         ["Esc", "Close"],
       ],
     },
@@ -61,11 +63,22 @@
       ],
     },
     {
+      title: "Add text",
+      keys: [
+        ["Drag a text", "Move it (its corner: resize, its side: line width)"],
+        ["Del", "Remove the selected text"],
+        ["Ctrl+Enter", "Save as a new meme and copy it"],
+        ["Ctrl+S", "Save as a new meme"],
+        ["Esc", "Close"],
+      ],
+    },
+    {
       title: "Quick picker (Ctrl+Shift+Space from any app)",
       keys: [
         ["Enter", "Paste the Discord link (GIFs: what the app you came from plays)"],
         ["Shift+Enter", "Paste the file"],
         ["Alt+Enter", "Paste it as a picture"],
+        ["Ctrl+Enter", "Paste a video as a GIF"],
         ["Tab", "All / Favorites / GIFs / Videos / Pictures / Text / Find GIFs"],
         ["Ctrl+F", "Find GIFs: star or unstar the GIF"],
         ["Arrows", "Move"],

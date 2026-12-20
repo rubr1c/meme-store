@@ -58,6 +58,14 @@ fn bitrate(ff: &Ffmpeg, path: &Path) -> Option<u64> {
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
+/// Limits (`-maxrate`, `-bufsize`) so a result is never bigger per second than the original: it
+/// shouldn't grow past Discord's limit or take longer to upload than the original did.
+pub(crate) fn bitrate_cap(ff: &Ffmpeg, path: &Path, audio: bool) -> Option<(String, String)> {
+    let b = bitrate(ff, path).filter(|b| *b > 200_000)?;
+    let video = b.saturating_sub(if audio { 160_000 } else { 0 }).max(300_000);
+    Some((video.to_string(), (video * 2).to_string()))
+}
+
 fn secs(ms: i64) -> String {
     format!("{:.3}", ms as f64 / 1000.0)
 }
@@ -122,21 +130,13 @@ pub fn cut_video(ff: &Ffmpeg, src: &Path, edit: &Edit, dst: &Path, mut progress:
     let crop = edit.crop;
     let audio = !edit.mute && has_audio(ff, src)?;
     let total_ms = (parts.iter().map(|(a, b)| b - a).sum::<i64>() as f64 / speed).max(1.0);
-    // Never bigger per second than the original: an edit shouldn't grow past Discord's limit
-    // or take longer to upload than the original did.
-    let cap = bitrate(ff, src).filter(|b| *b > 200_000).map(|b| {
-        let video = b.saturating_sub(if audio { 160_000 } else { 0 }).max(300_000);
-        (format!("{}", video), format!("{}", video * 2))
-    });
+    let cap = bitrate_cap(ff, src, audio);
     if let Some(p) = dst.parent() {
         std::fs::create_dir_all(p)?;
     }
 
     let n = parts.len();
-    let mut first_err = String::new();
-    for fix in COLOR_FIXES {
-        let mut cmd = command(&ff.ffmpeg);
-        cmd.args(["-v", "error", "-y", "-nostats", "-progress", "pipe:1"]);
+    let done = run_with_progress(ff, total_ms, &mut progress, |cmd, fix| {
         for &(a, b) in &parts {
             if let Some(bsf) = fix {
                 cmd.args(["-bsf:v", bsf]);
@@ -198,6 +198,27 @@ pub fn cut_video(ff: &Ffmpeg, src: &Path, edit: &Edit, dst: &Path, mut progress:
             cmd.arg("-an");
         }
         cmd.args(["-movflags", "+faststart"]).arg(dst);
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(dst);
+    }
+    done
+}
+
+/// Run ffmpeg with what `args` adds, telling `progress` (0.0..=1.0) how far it is. If a phone
+/// video's "reserved" colour tags make it fail, it runs again with a fix for `args` to put
+/// before the video's `-i`.
+pub(crate) fn run_with_progress(
+    ff: &Ffmpeg,
+    total_ms: f64,
+    progress: &mut impl FnMut(f32),
+    args: impl Fn(&mut std::process::Command, Option<&str>),
+) -> Result<()> {
+    let mut first_err = String::new();
+    for fix in COLOR_FIXES {
+        let mut cmd = command(&ff.ffmpeg);
+        cmd.args(["-v", "error", "-y", "-nostats", "-progress", "pipe:1"]);
+        args(&mut cmd, fix);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
 
         let mut child = cmd.spawn().context("running ffmpeg")?;
@@ -228,7 +249,6 @@ pub fn cut_video(ff: &Ffmpeg, src: &Path, edit: &Edit, dst: &Path, mut progress:
             break;
         }
     }
-    let _ = std::fs::remove_file(dst);
     bail!("ffmpeg failed: {}", first_err.lines().last().unwrap_or_default())
 }
 

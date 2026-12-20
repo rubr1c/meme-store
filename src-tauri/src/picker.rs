@@ -148,23 +148,32 @@ pub fn picker_recent(state: State<'_, AppState>) -> CmdResult<Vec<meme_core::mod
 
 /// Copy the meme: its Discord link (`mode` "link"; the file if there's no link yet), the file
 /// itself ("file") or a picture of it ("picture": for apps that don't take files; a video's
-/// thumbnail frame). GIFs go in the format the app you came from plays (see `gif_format`).
+/// thumbnail frame). "gif" sends a video as a GIF. GIFs go in the format the app you came from plays (see `gif_format`).
 /// Text memes copy their text. Then close the picker and, if enabled, paste into the app that
 /// was in front. Returns what was copied: "link", "file", "mp4", "picture" or "text".
 #[tauri::command]
 pub async fn picker_pick(app: AppHandle, state: State<'_, AppState>, id: i64, mode: String) -> CmdResult<String> {
     let item = state.lib.get_item(id)?;
+    let target = paste_target();
+    let as_gif = item.summary.kind == Kind::Gif || (item.summary.kind == Kind::Video && mode == "gif");
     let copied = if item.summary.kind == Kind::Text {
         crate::clipboard::set_text(&item.text_body)?;
         "text"
-    } else if let (Kind::Gif, format @ (GifFormat::Mp4 | GifFormat::WhatsApp)) = (item.summary.kind, gif_format(paste_target(), &mode)) {
+    } else if let (true, format @ (GifFormat::Mp4 | GifFormat::WhatsApp)) = (as_gif, gif_format(target, &mode)) {
         let mp4 = crate::gifs::meme_as_mp4(&state, id).await?;
         let file = if format == GifFormat::WhatsApp { crate::gifs::for_whatsapp(&state.lib, &mp4)? } else { mp4 };
         crate::clipboard::set_files(&[file])?;
         "mp4"
+    } else if as_gif && item.summary.kind == Kind::Video {
+        crate::clipboard::set_files(&[crate::gifs::video_as_gif(&state, id, target).await?])?;
+        "file"
     } else {
         // Apps other than Discord get the GIF itself: a link is only text there.
-        let mode = if item.summary.kind == Kind::Gif && gif_format(paste_target(), &mode) == GifFormat::Gif { "file".to_string() } else { mode };
+        let mode = match mode.as_str() {
+            _ if as_gif && gif_format(target, &mode) == GifFormat::Gif => "file".to_string(),
+            "gif" => "link".to_string(), // pictures stay pictures
+            _ => mode,
+        };
         let client = state.discord.client();
         let picture = if mode == "picture" {
             match item.summary.kind {

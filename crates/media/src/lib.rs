@@ -5,6 +5,7 @@ use image::{DynamicImage, GenericImageView, ImageReader, Rgb, RgbImage};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub mod caption;
 pub mod edit;
 pub mod gifmp4;
 pub mod shrink;

@@ -207,12 +207,15 @@
             ...(many
               ? []
               : [{ label: it.kind === "video" ? "Copy picture (a frame)" : "Copy as picture", icon: "image", hint: "Ctrl+Shift+C", action: () => actions.copyImage(it.id) }]),
-            ...(!many && it.kind === "gif" ? [{ label: "Copy for WhatsApp", icon: "gif", action: () => actions.copyGifMp4(it.id) }] : []),
+            ...(!many && (it.kind === "gif" || it.kind === "video") ? [{ label: it.kind === "gif" ? "Copy for WhatsApp" : "Copy as a GIF for WhatsApp", icon: "gif", action: () => actions.copyGifMp4(it.id) }] : []),
             ...(!many && store.tooBigForDiscord(it)
               ? [{ label: `Copy for Discord (shrink to ${store.discordMb} MB)`, icon: "discord", action: () => actions.copyForDiscord(it.id) }]
               : []),
             ...(!many && it.kind === "video" && store.view !== "trash"
               ? [{ label: "Edit video…", icon: "scissors", hint: "E", action: () => { store.editId = it.id; } }]
+              : []),
+            ...(!many && store.view !== "trash"
+              ? [{ label: "Add text…", icon: "type", hint: "C", action: () => { store.textId = it.id; } }]
               : []),
           ]),
       { separator: true },

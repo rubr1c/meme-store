@@ -25,6 +25,27 @@ pub fn gif_to_mp4(ff: &Ffmpeg, src: &Path, dst: &Path) -> Result<()> {
     })
 }
 
+/// Longest video that is turned into a GIF.
+pub const GIF_MAX_MS: i64 = 60_000;
+
+/// Turn a video into a tagged MP4 without sound, small enough for a chat app.
+pub fn video_to_gif_mp4(ff: &Ffmpeg, src: &Path, dst: &Path) -> Result<()> {
+    write_whole(dst, |tmp| {
+        run_with_color_fix(ff, |cmd| {
+            cmd.arg("-i").arg(src).args([
+                "-map", "0:v:0", "-an", "-sn", "-dn",
+                // At most 720 on the long side; H.264 needs even sides.
+                "-vf", "scale='trunc(iw*min(1,720/max(iw,ih))/2)*2':'trunc(ih*min(1,720/max(iw,ih))/2)*2':flags=lanczos,format=yuv420p",
+                "-fpsmax", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                // WhatsApp takes these up to 16 MB: a minute at this rate fits.
+                "-maxrate", "1800k", "-bufsize", "3600k", "-movflags", "+faststart", "-f", "mp4",
+            ]);
+            cmd.arg(tmp);
+        })?;
+        tag(tmp)
+    })
+}
+
 /// Make a downloaded MP4 ready to paste as a GIF: no sound track, tagged.
 pub fn mp4_as_gif(ff: Option<&Ffmpeg>, src: &Path, dst: &Path) -> Result<()> {
     write_whole(dst, |tmp| {
@@ -220,6 +241,28 @@ mod tests {
             // Doing it again adds nothing.
             let again = tag_bytes(std::fs::read(&dst).unwrap()).unwrap();
             assert_eq!(again, std::fs::read(&dst).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_video_becomes_a_small_tagged_silent_mp4() {
+        let Some(ff) = ffmpeg() else { return eprintln!("ffmpeg not found: skipped") };
+        let dir = tempfile::tempdir().unwrap();
+        let flat = dir.path().join("flat.mp4");
+        run(&ff, &["-f", "lavfi", "-i", "testsrc2=size=1280x718:rate=60:duration=2", "-f", "lavfi", "-i", "sine=duration=2", "-pix_fmt", "yuv420p", "-shortest"], &flat);
+        // A phone clip: lying on its side, with a tag to turn it.
+        let phone = dir.path().join("phone.mp4");
+        run(&ff, &["-display_rotation", "90", "-i", flat.to_str().unwrap(), "-c", "copy"], &phone);
+        for (src, want) in [(&flat, (720, 402)), (&phone, (402, 720))] {
+            let dst = dir.path().join("out.mp4");
+            video_to_gif_mp4(&ff, src, &dst).unwrap();
+            assert_eq!(&kinds(&dst)[..3], ["ftyp", "loop", "moov"]);
+            assert!(!edit::has_audio(&ff, &dst).unwrap());
+            let png = dir.path().join("frame.png");
+            video_frame(&ff, &dst, 500, &png, None).unwrap();
+            assert_eq!(image::image_dimensions(&png).unwrap(), want);
+            let n = frames(&ff, &dst).lines().filter(|l| !l.starts_with('#')).count();
+            assert!((58..=62).contains(&n), "{n} frames: 60 a second become 30");
         }
     }
 

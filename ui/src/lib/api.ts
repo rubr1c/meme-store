@@ -131,6 +131,8 @@ export const api = {
   /** Copy so it fits Discord's limit: the file, or a shrunk copy of it. */
   editVideo: (id: number, edit: { keep: [number, number][]; mute: boolean; crop: [number, number, number, number] | null; speed: number }, replace: boolean) =>
     invoke<{ id: number; replaced: boolean }>("edit_video", { id, ...edit, replace }),
+  /** Put drawn text (a base64 PNG of w × (h + bar)) on a meme; returns the new meme's id. */
+  addText: (id: number, overlay: string, w: number, h: number, bar: number) => invoke<number>("add_text", { id, overlay, w, h, bar }),
   videoStrip: (id: number) => invoke<string | null>("video_strip", { id }),
   copyForDiscord: (id: number) => invoke<{ shrunk: boolean; size: number; original: number; limit_mb: number }>("copy_for_discord", { id }),
   discordCopyLimit: () => invoke<number>("discord_copy_limit"),
@@ -201,8 +203,8 @@ export const api = {
   pickerSetHotkey: (hotkey: string) => invoke<string>("picker_set_hotkey", { hotkey }),
   pickerSetAutopaste: (on: boolean) => invoke<void>("picker_set_autopaste", { on }),
   pickerRecent: () => invoke<ItemSummary[]>("picker_recent"),
-  /** Copy a meme from the picker ("link": its Discord link, or the file if it has none). */
-  pickerPick: (id: number, mode: "link" | "file" | "picture") => invoke<"link" | "file" | "mp4" | "picture" | "text">("picker_pick", { id, mode }),
+  /** Copy a meme from the picker ("link": its Discord link, or the file if it has none; "gif": a video as a GIF). */
+  pickerPick: (id: number, mode: "link" | "file" | "picture" | "gif") => invoke<"link" | "file" | "mp4" | "picture" | "text">("picker_pick", { id, mode }),
   pickerTarget: () => invoke<PickerTarget>("picker_target"),
   /** GIFs used lately and favorites (kept by the app, so this works offline). */
   gifHome: () => invoke<{ recent: Gif[]; favorites: Gif[] }>("gif_home"),
@@ -210,7 +212,7 @@ export const api = {
   gifSearch: (query: string) => invoke<Gif[]>("gif_search", { query }),
   gifFavorite: (id: string, on: boolean) => invoke<void>("gif_favorite", { id, on }),
   gifPick: (id: string, mode: "link" | "file" | "picture") => invoke<"link" | "file" | "mp4" | "picture">("gif_pick", { id, mode }),
-  /** Copy a GIF meme as the file WhatsApp takes as a GIF (it makes a still of a .gif). */
+  /** Copy a GIF or video meme as the file WhatsApp takes as a GIF (it makes a still of a .gif). */
   copyGifMp4: (id: number) => invoke<void>("copy_gif_mp4", { id }),
   revealItem: (id: number) => invoke<void>("reveal_item", { id }),
   /** Tags on any of these memes, with how many of them have each. */

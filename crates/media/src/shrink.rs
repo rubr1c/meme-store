@@ -67,12 +67,13 @@ fn shrink_gif(ff: &Ffmpeg, src: &Path, limit: u64, dst: &Path) -> Result<PathBuf
     let mut last = 0u64;
     for (width, fps, colors) in [(480, 20, 192), (400, 15, 128), (320, 12, 96), (240, 10, 64), (180, 8, 48)] {
         let vf = format!(
-            "fps={fps},scale='min({width},iw)':-1:flags=lanczos,split[a][b];[a]palettegen=max_colors={colors}:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4"
+            "[0:v:0]fps={fps},scale='min({width},iw)':-1:flags=lanczos"
         );
-        run_with_color_fix(ff, |cmd| {
-            cmd.arg("-i").arg(src).args(["-vf", &vf, "-loop", "0"]);
-            cmd.arg(dst);
-        })?;
+        let colors = format!("max_colors={colors}:stats_mode=diff");
+        let input = |cmd: &mut std::process::Command| {
+            cmd.arg("-i").arg(src);
+        };
+        two_pass_gif(ff, input, 1, &vf, &colors, "dither=bayer:bayer_scale=4", dst, || {})?;
         last = size_of(dst);
         if last <= limit {
             return Ok(dst.to_path_buf());
@@ -80,6 +81,37 @@ fn shrink_gif(ff: &Ffmpeg, src: &Path, limit: u64, dst: &Path) -> Result<PathBuf
     }
     let _ = std::fs::remove_file(dst);
     bail!("couldn't get the GIF under {} MB (got {:.1} MB)", limit / 1_048_576, last as f64 / 1_048_576.0)
+}
+
+/// Make a GIF in two runs: first its colours, then the pictures. In one run ffmpeg would keep
+/// every frame in memory until it had seen the last one. `inputs` adds the `n` inputs, `graph`
+/// makes the pictures from them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn two_pass_gif(
+    ff: &Ffmpeg,
+    inputs: impl Fn(&mut std::process::Command),
+    n: usize,
+    graph: &str,
+    palettegen: &str,
+    paletteuse: &str,
+    dst: &Path,
+    mut halfway: impl FnMut(),
+) -> Result<()> {
+    let colors = dst.with_extension("colors.png");
+    let made = run_with_color_fix(ff, |cmd| {
+        inputs(cmd);
+        cmd.args(["-filter_complex", &format!("{graph},palettegen={palettegen}"), "-frames:v", "1", "-update", "1"]).arg(&colors);
+    })
+    .and_then(|_| {
+        halfway();
+        run_with_color_fix(ff, |cmd| {
+            inputs(cmd);
+            cmd.arg("-i").arg(&colors);
+            cmd.args(["-filter_complex", &format!("{graph}[pic];[pic][{n}:v]paletteuse={paletteuse}"), "-loop", "0", "-f", "gif"]).arg(dst);
+        })
+    });
+    let _ = std::fs::remove_file(&colors);
+    made
 }
 
 fn shrink_image(src: &Path, limit: u64, dst: &Path) -> Result<PathBuf> {
