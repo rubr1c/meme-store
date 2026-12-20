@@ -101,4 +101,4 @@ The user moved picture search ("its big") and speech search to 1.0.0 on 2026-12-
 
 ## Ideas not built yet
 
-Speech search in videos (whisper.cpp; official Windows builds stop at v1.9.0), picture search / More like this (CLIP; could run in pure Rust with `tract`, no downloaded binaries; planned for 1.0.0), private archived threads (need Manage Threads).
+Speech search in videos (whisper.cpp; official Windows builds stop at v1.9.0), picture search / More like this (CLIP; could run in pure Rust with `tract`, no downloaded binaries; planned for 1.0.0), private archived threads (need Manage Threads), a speed for each part of a video or GIF in the editor instead of one speed for all of it (asked for 2026-12-20; each clip in `VideoEditor.svelte` would carry its own speed; not given a version yet).
