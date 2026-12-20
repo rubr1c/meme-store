@@ -21,6 +21,19 @@ export interface ItemSummary {
   size: number;
 }
 
+/** A GIF from the picker's GIF search. Not a meme: it has no item, folders or tags. */
+export interface Gif {
+  id: string; title: string; url: string;
+  /** Web addresses of the same animation. */
+  mp4: string; gif: string; webp: string;
+  width: number; height: number;
+  favorite: boolean;
+  /** The app's own copies (favorites). */
+  mp4_path: string | null; webp_path: string | null;
+}
+/** The app the picker was opened from: "chat" is WhatsApp or Telegram. */
+export type PickerTarget = "chat" | "discord" | "other" | "unknown";
+
 export interface ItemTag { name: string; source: string }
 export interface FolderRef { id: number; name: string }
 export interface ItemFolder { id: number; name: string; path: string }
@@ -189,7 +202,16 @@ export const api = {
   pickerSetAutopaste: (on: boolean) => invoke<void>("picker_set_autopaste", { on }),
   pickerRecent: () => invoke<ItemSummary[]>("picker_recent"),
   /** Copy a meme from the picker ("link": its Discord link, or the file if it has none). */
-  pickerPick: (id: number, mode: "link" | "file" | "picture") => invoke<"link" | "file" | "picture" | "text">("picker_pick", { id, mode }),
+  pickerPick: (id: number, mode: "link" | "file" | "picture") => invoke<"link" | "file" | "mp4" | "picture" | "text">("picker_pick", { id, mode }),
+  pickerTarget: () => invoke<PickerTarget>("picker_target"),
+  /** GIFs used lately and favorites (kept by the app, so this works offline). */
+  gifHome: () => invoke<{ recent: Gif[]; favorites: Gif[] }>("gif_home"),
+  gifTrending: () => invoke<Gif[]>("gif_trending"),
+  gifSearch: (query: string) => invoke<Gif[]>("gif_search", { query }),
+  gifFavorite: (id: string, on: boolean) => invoke<void>("gif_favorite", { id, on }),
+  gifPick: (id: string, mode: "link" | "file" | "picture") => invoke<"link" | "file" | "mp4" | "picture">("gif_pick", { id, mode }),
+  /** Copy a GIF meme as an MP4, which WhatsApp plays (it makes a still of a .gif). */
+  copyGifMp4: (id: number) => invoke<void>("copy_gif_mp4", { id }),
   revealItem: (id: number) => invoke<void>("reveal_item", { id }),
   /** Tags on any of these memes, with how many of them have each. */
   tagsFor: (ids: number[]) => invoke<[string, number][]>("tags_for", { ids }),

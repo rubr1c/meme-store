@@ -4,6 +4,7 @@
 pub mod db;
 pub mod duplicates;
 pub mod fts;
+pub mod gifs;
 pub mod jobs;
 pub mod library;
 pub mod models;

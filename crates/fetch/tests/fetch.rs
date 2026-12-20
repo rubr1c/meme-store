@@ -9,6 +9,7 @@ fn fetcher(server: &MockServer) -> Fetcher {
     let mut f = Fetcher::new(None, None);
     f.syndication_base = server.uri();
     f.fxtwitter_base = server.uri();
+    f.gif_base = format!("{}/gifs", server.uri());
     f
 }
 
@@ -151,4 +152,76 @@ async fn refuses_files_over_the_limit() {
     let err = f.fetch(&format!("{}/huge.mp4", server.uri()), dir.path(), "h").await.unwrap_err();
     assert!(matches!(err, FetchError::Failed(ref m) if m.contains("over")), "{err:?}");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+fn found(base: &str, id: &str, ext: &str) -> serde_json::Value {
+    json!({ "id": id, "title": format!("{id} title"), "url": format!("https://klipy.com/gifs/{id}"),
+        "src": format!("{base}/{id}.{ext}"), "gif_src": format!("{base}/{id}.webp"), "width": 220, "height": 230 })
+}
+
+async fn answer(server: &MockServer, format: &str, reply: ResponseTemplate) {
+    Mock::given(method("GET")).and(path("/gifs/search")).and(query_param("media_format", format)).respond_with(reply).mount(server).await;
+}
+
+#[tokio::test]
+async fn gif_search_joins_the_formats_and_sends_no_login() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let elsewhere = json!({ "id": "bad", "title": "", "url": "", "src": "https://evil.example/x.mp4", "gif_src": "" });
+    answer(&server, "mp4", ResponseTemplate::new(200).set_body_json(json!([found(&base, "cat", "mp4"), found(&base, "cat", "mp4"), elsewhere, found(&base, "dog", "mp4")]))).await;
+    answer(&server, "gif", ResponseTemplate::new(200).set_body_json(json!([found(&base, "cat", "gif")]))).await;
+    Mock::given(method("GET")).and(path("/cat.gif")).respond_with(ResponseTemplate::new(200).set_body_bytes(GIF.to_vec())).mount(&server).await;
+
+    let f = fetcher(&server);
+    let got = f.gif_search("sad cat & dog").await.unwrap();
+    assert_eq!(got.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), ["cat", "dog"], "no repeats, no unknown sites");
+    assert_eq!((got[0].mp4.clone(), got[0].gif.clone(), got[0].webp.clone()), (format!("{base}/cat.mp4"), format!("{base}/cat.gif"), format!("{base}/cat.webp")));
+    assert_eq!(got[0].title, "cat title");
+    assert_eq!(got[1].gif, "", "that one's .gif isn't known");
+    for r in server.received_requests().await.unwrap() {
+        assert!(r.headers.get("authorization").is_none());
+        assert!(r.url.query_pairs().any(|(k, v)| k == "q" && v == "sad cat & dog"));
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cat.gif");
+    f.gif_download(&got[0].gif, &file).await.unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), GIF);
+    assert!(matches!(f.gif_download("https://evil.example/x.mp4", &file).await, Err(FetchError::Failed(_))));
+}
+
+#[tokio::test]
+async fn gif_search_works_without_the_gif_addresses_and_with_no_results() {
+    let server = MockServer::start().await;
+    answer(&server, "mp4", ResponseTemplate::new(200).set_body_json(json!([found(&server.uri(), "cat", "mp4")]))).await;
+    answer(&server, "gif", ResponseTemplate::new(500)).await;
+    let got = fetcher(&server).gif_search("cat").await.unwrap();
+    assert_eq!((got.len(), got[0].gif.as_str()), (1, ""));
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).and(path("/gifs/trending-gifs")).respond_with(ResponseTemplate::new(200).set_body_json(json!([]))).mount(&server).await;
+    assert!(fetcher(&server).gif_trending().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn gif_search_problems_are_explained() {
+    for (reply, expected) in [
+        (ResponseTemplate::new(429).insert_header("retry-after", "29.4"), "try again in 30 s"),
+        (ResponseTemplate::new(401), "isn't answering (Discord said 401)"),
+        (ResponseTemplate::new(200).set_body_string("<html>"), "can't read"),
+        (ResponseTemplate::new(200).set_body_json(json!({ "message": "gone" })), "can't read"),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET")).respond_with(reply).mount(&server).await;
+        let e = fetcher(&server).gif_search("cat").await.unwrap_err().to_string();
+        assert!(e.contains(expected), "{e}");
+    }
+}
+
+#[tokio::test]
+async fn a_short_limit_is_waited_out() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).respond_with(ResponseTemplate::new(429).insert_header("retry-after", "1")).up_to_n_times(2).mount(&server).await;
+    Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_json(json!([found(&server.uri(), "cat", "mp4")]))).mount(&server).await;
+    assert_eq!(fetcher(&server).gif_trending().await.unwrap().len(), 1);
 }

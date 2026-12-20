@@ -16,6 +16,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration { sql: include_str!("../migrations/003_multi_folder.sql"), after: None },
     Migration { sql: include_str!("../migrations/004_recent_and_duplicates.sql"), after: Some(recent_from_picker) },
     Migration { sql: include_str!("../migrations/005_trash_and_use_count.sql"), after: None },
+    Migration { sql: include_str!("../migrations/006_gifs.sql"), after: None },
 ];
 
 /// The quick picker (0.1.10) kept its recent picks in a setting: move them into
@@ -288,5 +289,49 @@ mod tests {
             .query_row("SELECT (SELECT COUNT(*) FROM item_folders), (SELECT COUNT(*) FROM item_tags)", [], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap();
         assert_eq!(kept, (2, 1), "folders and tags untouched");
+    }
+
+    /// 006: the GIF table is added; nothing already in the library changes.
+    #[test]
+    fn migrates_v5_library_to_gifs() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        for m in &MIGRATIONS[..5] {
+            conn.execute_batch(m.sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 5).unwrap();
+        conn.execute_batch(
+            "INSERT INTO items(id, kind, hash, ext, size, created_at, added_at, favorite, last_used_at, use_count, deleted_at) VALUES
+               (1, 'image', 'h1', 'png', 10, 0, 5, 1, 1000, 4, NULL), (2, 'gif', 'h2', 'gif', 10, 0, 6, 0, NULL, 0, NULL),
+               (3, 'video', 'h3', 'mp4', 10, 0, 7, 0, 2000, 1, 3000);
+             INSERT INTO folders(id, parent_id, name, created_at) VALUES (1, NULL, 'reactions', 0);
+             INSERT INTO item_folders(item_id, folder_id, added_at) VALUES (1, 1, 0), (2, 1, 0);
+             INSERT INTO tags(id, name) VALUES (1, 'cat');
+             INSERT INTO item_tags(item_id, tag_id, source) VALUES (2, 1, 'manual');
+             INSERT INTO settings(key, value) VALUES ('picker_hotkey', 'Ctrl+Alt+M');",
+        )
+        .unwrap();
+        // Every row of every table, as text.
+        let everything = |conn: &Connection| -> Vec<String> {
+            let mut out = Vec::new();
+            for table in ["items", "folders", "item_folders", "tags", "item_tags", "settings", "change_counter", "jobs", "discord_refs"] {
+                let mut st = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+                let n = st.column_count();
+                let rows = st
+                    .query_map([], |r| (0..n).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<Result<Vec<_>, _>>())
+                    .unwrap()
+                    .map(|r| format!("{table}: {:?}", r.unwrap()));
+                out.extend(rows);
+            }
+            out
+        };
+        let before = everything(&conn);
+
+        migrate(&mut conn).unwrap();
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v as usize, SCHEMA_VERSION);
+        assert_eq!(everything(&conn), before, "memes, folders, tags and settings untouched");
+        let gifs: i64 = conn.query_row("SELECT COUNT(*) FROM gifs", [], |r| r.get(0)).unwrap();
+        assert_eq!(gifs, 0);
     }
 }

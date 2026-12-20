@@ -14,6 +14,7 @@ pub struct AppState {
     pub import: Arc<Mutex<ImportProgress>>,
     pub discord: Arc<crate::discord::DiscordState>,
     pub fetcher: Arc<meme_fetch::Fetcher>,
+    pub gifs: Arc<crate::gifs::GifState>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

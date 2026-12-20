@@ -551,6 +551,21 @@ export const actions = {
       clearTimeout(slow);
     }
   },
+  /** Copy a GIF as an MP4: WhatsApp makes a still picture of a pasted .gif. */
+  async copyGifMp4(id: number) {
+    const slow = setTimeout(() => toast("Making the MP4…", "info", 60000), 250);
+    try {
+      await api.copyGifMp4(id);
+      dropToastsLike("Making the MP4");
+      toast("Copied as MP4 — paste it in WhatsApp", "success");
+      usedSomething();
+    } catch (e) {
+      dropToastsLike("Making the MP4");
+      toast(String(e), "error");
+    } finally {
+      clearTimeout(slow);
+    }
+  },
   async copyDiscordLinks(ids: number[]) {
     if (!ids.length) return;
     // Clicking again while a copy is still running does nothing (no pile of toasts later).

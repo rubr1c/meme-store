@@ -6,6 +6,8 @@
 //! the fxtwitter mirror (it also sees posts the embed data hides, e.g. ones marked sensitive),
 //! then with yt-dlp.
 
+pub mod gifs;
+
 use futures_util::StreamExt;
 use reqwest::header::CONTENT_TYPE;
 use reqwest::{StatusCode, Url};
@@ -54,6 +56,7 @@ pub struct Fetcher {
     http: reqwest::Client,
     pub syndication_base: String,
     pub fxtwitter_base: String,
+    pub gif_base: String,
     /// Swapped for the app's own, kept-current copy once it is ready (see [`keep_ytdlp_current`]).
     ytdlp: std::sync::RwLock<Option<PathBuf>>,
     pub ffmpeg: Option<PathBuf>,
@@ -71,6 +74,7 @@ impl Fetcher {
             http,
             syndication_base: "https://cdn.syndication.twimg.com".into(),
             fxtwitter_base: "https://api.fxtwitter.com".into(),
+            gif_base: gifs::GIF_BASE.into(),
             ytdlp: std::sync::RwLock::new(ytdlp),
             ffmpeg,
             max_bytes: DEFAULT_MAX_BYTES,

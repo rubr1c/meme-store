@@ -2,10 +2,12 @@
   import { onMount, tick } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import Icon from "./lib/Icon.svelte";
-  import { api, fileSrc, displayName, formatDuration, type ItemSummary } from "./lib/api";
+  import { api, fileSrc, displayName, formatDuration, type Gif, type ItemSummary, type PickerTarget } from "./lib/api";
 
   const COLS = 5;
   const LIMIT = 60;
+  /** The tab that looks for GIFs online instead of in the library. */
+  const FIND = "find:gifs";
   const FILTERS = [
     { q: "", label: "All" },
     { q: "is:fav", label: "Favorites" },
@@ -13,6 +15,7 @@
     { q: "type:video", label: "Videos" },
     { q: "type:image", label: "Pictures" },
     { q: "type:text", label: "Text" },
+    { q: FIND, label: "Find GIFs" },
   ];
   /** Tab / Shift+Tab switches; the choice is kept for next time. */
   let filter = $state(Math.max(0, FILTERS.findIndex((f) => f.q === localStorage.getItem("pickerFilter"))));
@@ -29,10 +32,113 @@
   let input: HTMLInputElement | undefined = $state();
   let grid: HTMLDivElement | undefined = $state();
   let seq = 0;
-  let current = $derived(items[sel]);
+  let finding = $derived(FILTERS[filter].q === FIND);
+  let current = $derived(finding ? undefined : items[sel]);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let target = $state<PickerTarget>("unknown");
 
+  // ------------------------------------------------------------ find GIFs
+  type Section = { label: string; gifs: Gif[] };
+  /** What is listed. Starring doesn't reorder it, so tiles never move under the pointer. */
+  let sections = $state.raw<Section[]>([]);
+  let gifs = $derived(sections.flatMap((s) => s.gifs));
+  let currentGif = $derived(finding ? gifs[sel] : undefined);
+  let stars = $state.raw<Set<string>>(new Set());
+  let favorites: Gif[] = [];
+  let searching = $state(false);
+  let gifError = $state("");
+
+  /** Your own GIFs show at once; the ones from the web are added when they arrive. */
+  async function loadGifs(wait = 0) {
+    const my = ++seq;
+    clearTimeout(timer);
+    const q = query.trim();
+    gifError = "";
+    searching = true;
+    sel = 0;
+    let mine: Section[];
+    if (q) {
+      const words = q.toLowerCase().split(/\s+/);
+      const matching = favorites.filter((g) => words.every((w) => `${g.title} ${g.id}`.toLowerCase().includes(w)));
+      mine = [{ label: "Favorites", gifs: matching }];
+    } else {
+      try {
+        const home = await api.gifHome();
+        if (my !== seq) return;
+        favorites = home.favorites;
+        stars = new Set(favorites.map((g) => g.id));
+        mine = [{ label: "Used lately", gifs: home.recent }, { label: "Favorites", gifs: favorites }];
+      } catch (e) {
+        if (my === seq) (gifError = String(e)), (searching = false);
+        return;
+      }
+    }
+    const show = (web: Gif[]) => {
+      const have = new Set(mine.flatMap((s) => s.gifs.map((g) => g.id)));
+      sections = [...mine, { label: q ? "From the web" : "Trending", gifs: web.filter((g) => !have.has(g.id)) }].filter((s) => s.gifs.length);
+    };
+    show([]);
+    if (wait) await new Promise((r) => (timer = setTimeout(r, wait)));
+    if (my !== seq) return;
+    try {
+      const web = q ? await api.gifSearch(q) : await api.gifTrending();
+      if (my === seq) show(web);
+    } catch (e) {
+      if (my === seq) gifError = String(e);
+    } finally {
+      if (my === seq) searching = false;
+    }
+  }
+
+  async function star(g: Gif | undefined) {
+    if (!g) return;
+    const on = !stars.has(g.id);
+    const set = (v: boolean) => {
+      const next = new Set(stars);
+      if (v) next.add(g.id);
+      else next.delete(g.id);
+      stars = next;
+      favorites = [...(v ? [g] : []), ...favorites.filter((f) => f.id !== g.id)];
+    };
+    set(on);
+    try {
+      await api.gifFavorite(g.id, on);
+      error = "";
+    } catch (e) {
+      set(!on);
+      error = String(e);
+    }
+    input?.focus();
+  }
+
+  /** Nothing keeps playing (or stays in memory) while the picker is closed. */
+  function closed() {
+    if (!finding) return;
+    seq++;
+    clearTimeout(timer);
+    sections = [];
+  }
+
+  /** The tile straight above or below (the sections' last rows are not full). */
+  function moveRow(down: boolean) {
+    const tiles = [...(grid?.querySelectorAll<HTMLElement>(".tile") ?? [])];
+    const from = tiles[sel];
+    if (!from) return;
+    const beyond = tiles.filter((t) => (down ? t.offsetTop > from.offsetTop : t.offsetTop < from.offsetTop));
+    if (!beyond.length) return;
+    const row = (down ? Math.min : Math.max)(...beyond.map((t) => t.offsetTop));
+    const gap = (t: HTMLElement) => Math.abs(t.offsetLeft - from.offsetLeft);
+    const to = beyond.filter((t) => t.offsetTop === row).reduce((a, b) => (gap(b) < gap(a) ? b : a));
+    move(tiles.indexOf(to) - sel);
+  }
+
+  /** What Enter pastes for a GIF. */
+  const GIF_AS: Record<PickerTarget, string> = { chat: "GIF (as MP4)", discord: "link", other: "GIF", unknown: "link" };
+  let enterHint = $derived(finding || current?.kind === "gif" ? GIF_AS[target] : "link");
+
+  // ------------------------------------------------------------ memes
   async function load() {
+    if (finding) return loadGifs();
     const my = ++seq;
     const q = query.trim();
     const f = FILTERS[filter].q;
@@ -61,6 +167,7 @@
   }
 
   function onInput() {
+    if (finding) return void loadGifs(query.trim() ? 300 : 0);
     clearTimeout(timer);
     timer = setTimeout(load, 90);
   }
@@ -74,6 +181,7 @@
       const s = await api.pickerSettings();
       hotkey = s.hotkey;
       autopaste = s.autopaste;
+      target = await api.pickerTarget();
     } catch {}
     await load();
     await tick();
@@ -84,17 +192,21 @@
   function setFilter(i: number) {
     filter = (i + FILTERS.length) % FILTERS.length;
     localStorage.setItem("pickerFilter", FILTERS[filter].q);
+    error = "";
+    sel = 0;
     load();
     input?.focus();
   }
 
   async function pick(i: number, mode: "link" | "file" | "picture") {
-    const it = items[i];
+    const it = finding ? gifs[i] : items[i];
     if (!it || busy) return;
     busy = true;
     sel = i;
     try {
-      await api.pickerPick(it.id, mode);
+      error = "";
+      if (typeof it.id === "string") await api.gifPick(it.id, mode);
+      else await api.pickerPick(it.id, mode);
     } catch (e) {
       error = String(e);
     } finally {
@@ -103,8 +215,9 @@
   }
 
   function move(d: number) {
-    if (!items.length) return;
-    sel = Math.max(0, Math.min(items.length - 1, sel + d));
+    const n = finding ? gifs.length : items.length;
+    if (!n) return;
+    sel = Math.max(0, Math.min(n - 1, sel + d));
     tick().then(() => grid?.querySelector(".sel")?.scrollIntoView({ block: "nearest" }));
   }
 
@@ -122,6 +235,12 @@
     } else if (e.key === "Enter") {
       e.preventDefault();
       pick(sel, e.altKey ? "picture" : e.shiftKey ? "file" : "link");
+    } else if (finding && e.ctrlKey && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      star(currentGif);
+    } else if (finding && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      moveRow(e.key === "ArrowDown");
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
       move(COLS);
@@ -183,8 +302,10 @@
   onMount(() => {
     open();
     const un = listen("picker-open", () => open());
+    const un2 = listen("picker-closed", () => closed());
     return () => {
       un.then((f) => f());
+      un2.then((f) => f());
     };
   });
 </script>
@@ -198,11 +319,11 @@
       bind:this={input}
       bind:value={query}
       oninput={onInput}
-      placeholder="Search your memes…"
+      placeholder={finding ? "Search GIFs on the web…" : "Search your memes…"}
       spellcheck="false"
       autocomplete="off"
     />
-    {#if busy}<span class="spin"></span>{/if}
+    {#if busy || (finding && searching)}<span class="spin"></span>{/if}
   </div>
 
   <div class="filters">
@@ -214,6 +335,33 @@
 
   <div class="body">
   <div class="grid" bind:this={grid}>
+   {#if finding}
+    {#each sections as s, n (s.label)}
+      {@const start = sections.slice(0, n).reduce((sum, x) => sum + x.gifs.length, 0)}
+      <div class="label">{s.label}</div>
+      {#each s.gifs as g, k (g.id)}
+        {@const i = start + k}
+        <div class="tile" class:sel={i === sel} role="presentation" onpointermove={() => (sel = i)}>
+          <button class="hit" onclick={(e) => pick(i, e.altKey ? "picture" : e.shiftKey ? "file" : "link")} title={g.title} aria-label={g.title || "GIF"}>
+            {#if g.webp_path || g.webp}
+              <img src={g.webp_path ? fileSrc(g.webp_path) : g.webp} alt="" loading="lazy" draggable="false" />
+            {:else}
+              <!-- svelte-ignore a11y_media_has_caption -->
+              <video src={g.mp4_path ? fileSrc(g.mp4_path) : g.mp4} autoplay muted loop playsinline></video>
+            {/if}
+          </button>
+          <button class="star" class:on={stars.has(g.id)} onclick={() => star(g)} title={stars.has(g.id) ? "Remove from favorites (Ctrl+F)" : "Add to favorites (Ctrl+F)"} aria-label="Favorite" aria-pressed={stars.has(g.id)}>
+            <Icon name="star" size={14} fill={stars.has(g.id)} />
+          </button>
+        </div>
+      {/each}
+    {/each}
+    {#if gifError}
+      <p class="empty short">{gifError} <button class="link" onclick={() => loadGifs()}>Try again</button></p>
+    {:else if !searching && query.trim() && !sections.some((s) => s.label !== "Favorites")}
+      <p class="empty short">No {sections.length ? "other " : ""}GIFs found</p>
+    {/if}
+   {:else}
     {#each items as it, i (it.id)}
       {#if i === 0 && recentCount}<div class="label">Recent first</div>{/if}
       <button
@@ -235,10 +383,21 @@
     {:else}
       <p class="empty">{query.trim() || filter ? "No memes match" : "No memes yet"}</p>
     {/each}
+   {/if}
   </div>
 
   <aside class="preview">
-    {#if current}
+    {#if currentGif}
+      <div class="stage">
+        <!-- svelte-ignore a11y_media_has_caption -->
+        <video src={currentGif.mp4_path ? fileSrc(currentGif.mp4_path) : currentGif.mp4} autoplay muted loop playsinline></video>
+      </div>
+      <div class="pname" title={currentGif.title}>{currentGif.title}</div>
+      <div class="pmeta">
+        {#if currentGif.width}{currentGif.width}×{currentGif.height}{/if}
+        {#if stars.has(currentGif.id)} · favorite{/if}
+      </div>
+    {:else if current}
       <div class="stage">
         {#if current.kind === "text"}
           <p class="ptext">{current.text_preview || current.title}</p>
@@ -263,9 +422,10 @@
     {#if error}
       <span class="err">{error}</span>
     {:else}
-      <span><kbd>Enter</kbd> link</span>
+      <span><kbd>Enter</kbd> {enterHint}</span>
       <span><kbd>Shift</kbd>+<kbd>Enter</kbd> file</span>
       <span><kbd>Alt</kbd>+<kbd>Enter</kbd> picture</span>
+      {#if finding}<span><kbd>Ctrl</kbd>+<kbd>F</kbd> favorite</span>{/if}
       <span><kbd>Esc</kbd> close</span>
     {/if}
     <span class="grow"></span>
@@ -421,7 +581,41 @@
     border-color: var(--accent);
     box-shadow: 0 0 0 1px var(--accent);
   }
-  .tile img {
+  .hit {
+    display: block;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: none;
+    background: none;
+    cursor: pointer;
+  }
+  .star {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: rgba(0, 0, 0, 0.7);
+    color: var(--text);
+    cursor: pointer;
+    opacity: 0;
+  }
+  .tile.sel .star,
+  .star:focus-visible,
+  .star.on {
+    opacity: 1;
+  }
+  .star.on {
+    color: var(--accent);
+  }
+  .tile img,
+  .tile video {
     width: 100%;
     height: 100%;
     object-fit: contain;
@@ -464,6 +658,18 @@
     text-align: center;
     color: var(--text-3);
     margin-top: 80px;
+  }
+  .empty.short {
+    margin: 24px 0;
+  }
+  .link {
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--accent-text);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
   }
   footer {
     flex: none;

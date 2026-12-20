@@ -2,6 +2,7 @@ mod clipboard;
 mod commands;
 mod discord;
 mod import;
+mod gifs;
 mod picker;
 mod tray;
 mod watch;
@@ -103,7 +104,10 @@ pub fn run() {
                 import: Arc::new(Mutex::new(ImportProgress::default())),
                 discord: Arc::new(discord::DiscordState::default()),
                 fetcher,
+                gifs: Arc::default(),
             };
+            let cache_root = root.clone();
+            std::thread::spawn(move || gifs::clean_cache(&cache_root));
             workers::spawn_all(app.handle().clone(), &state);
             discord::start(app.handle().clone(), &state);
             picker::setup(app.handle(), &state.lib);
@@ -204,6 +208,13 @@ pub fn run() {
             picker::picker_set_autopaste,
             picker::picker_recent,
             picker::picker_pick,
+            picker::picker_target,
+            gifs::gif_home,
+            gifs::gif_trending,
+            gifs::gif_search,
+            gifs::gif_favorite,
+            gifs::gif_pick,
+            gifs::copy_gif_mp4,
             commands::mark_used,
             commands::duplicate_groups,
             commands::mark_not_duplicates,

@@ -23,6 +23,22 @@ let folderSeq = 10;
 let pickerHotkey = "Ctrl+Shift+Space";
 let pickerAutopaste = true;
 const usedAt = new Map<number, number>([[4, 2], [2, 1]]);
+/** Find GIFs. `?target=chat|discord|other` is the app the picker came from; searching "offline" fails. */
+const gifTarget = new URLSearchParams(location.search).get("target") ?? "unknown";
+const mockGif = (id: string) => ({
+  id, title: id.replace(/-/g, " "), url: `https://klipy.com/gifs/${id}`, mp4: "/mock/assets/test-clip.mp4", gif: "/mock/assets/spinning.gif",
+  webp: "/mock/assets/spinning.gif", width: 220, height: 160, favorite: false, mp4_path: null, webp_path: null,
+});
+let gifFavs = ["sad-cat", "happy-dog", "cat-typing", "mind-blown", "ok-hand", "slow-clap", "facepalm"].map((id) => ({ ...mockGif(id), favorite: true }));
+let gifRecent = ["cat-typing", "good-night", "lets-go"];
+const gifSeen = new Map<string, ReturnType<typeof mockGif>>();
+const gifList = (ids: string[]) =>
+  ids.map((id) => {
+    const g = { ...(gifSeen.get(id) ?? mockGif(id)), favorite: gifFavs.some((f) => f.id === id) };
+    gifSeen.set(id, g);
+    return g;
+  });
+const later = <T>(v: () => T, ms: number) => new Promise<T>((res, rej) => setTimeout(() => { try { res(v()); } catch (e) { rej(e); } }, ms));
 let notDuplicates: string[] = [];
 let discordMb = 10;
 let watches: { path: string; folder_id: number | null; since: number }[] = [{ path: "C:\\Users\\me\\Downloads", folder_id: 1, since: Date.now() }];
@@ -311,6 +327,32 @@ mockIPC(
         usedAt.set(args.id, Date.now());
         console.info("mock: picked", args.id, args.mode);
         return args.mode;
+      case "picker_target":
+        return gifTarget;
+      case "gif_home":
+        return { recent: gifList(gifRecent), favorites: gifFavs };
+      case "gif_trending":
+        return later(() => gifList(Array.from({ length: 23 }, (_, i) => `trending-${i + 1}`)), 500);
+      case "gif_search": {
+        const q = String(args.query);
+        return later(() => {
+          if (q === "offline") throw "GIF search isn't answering: check your connection";
+          if (q === "zzz") return [];
+          const slug = q.trim().replace(/\s+/g, "-");
+          return gifList([...gifFavs.filter((g) => g.title.includes(q)).map((g) => g.id), ...Array.from({ length: 30 }, (_, i) => `${slug}-${i + 1}`)]);
+        }, q.length < 3 ? 900 : 300);
+      }
+      case "gif_favorite":
+        gifFavs = gifFavs.filter((g) => g.id !== args.id);
+        if (args.on) gifFavs.unshift({ ...gifList([args.id])[0], favorite: true });
+        return null;
+      case "gif_pick":
+        gifRecent = [args.id, ...gifRecent.filter((id) => id !== args.id)].slice(0, 5);
+        console.info("mock: picked gif", args.id, args.mode);
+        return later(() => args.mode, 400);
+      case "copy_gif_mp4":
+        usedAt.set(args.id, Date.now());
+        return null;
       case "picker_show":
       case "picker_hide":
         return null;

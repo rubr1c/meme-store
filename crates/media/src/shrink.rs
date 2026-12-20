@@ -101,7 +101,7 @@ fn shrink_image(src: &Path, limit: u64, dst: &Path) -> Result<PathBuf> {
 }
 
 /// Run ffmpeg; if a phone video's "reserved" colour tags make it fail, retry with them fixed.
-fn run_with_color_fix(ff: &Ffmpeg, args: impl Fn(&mut std::process::Command)) -> Result<()> {
+pub(crate) fn run_with_color_fix(ff: &Ffmpeg, args: impl Fn(&mut std::process::Command)) -> Result<()> {
     const FIXES: [Option<&str>; 3] = [
         None,
         Some("h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1"),

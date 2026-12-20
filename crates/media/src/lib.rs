@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub mod edit;
+pub mod gifmp4;
 pub mod shrink;
 
 pub const THUMB_SIZE: u32 = 512;

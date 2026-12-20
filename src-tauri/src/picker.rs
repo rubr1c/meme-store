@@ -1,6 +1,7 @@
 //! Quick-picker: a small always-on-top window opened by a global hotkey from any app. Type,
 //! pick a meme, and it is copied (and pasted into the app you were in, if wanted).
 
+use crate::gifs::{gif_format, GifFormat};
 use crate::state::{AppState, CmdError, CmdResult};
 use meme_core::models::Kind;
 use meme_discord::sync::{self, LinkResult};
@@ -56,6 +57,7 @@ fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     win.on_window_event(move |e| {
         if let WindowEvent::Focused(false) = e {
             let _ = w.hide();
+            let _ = w.emit_to(LABEL, "picker-closed", ());
         }
     });
     Ok(win)
@@ -146,15 +148,21 @@ pub fn picker_recent(state: State<'_, AppState>) -> CmdResult<Vec<meme_core::mod
 
 /// Copy the meme: its Discord link (`mode` "link"; the file if there's no link yet), the file
 /// itself ("file") or a picture of it ("picture": for apps that don't take files; a video's
-/// thumbnail frame). Text memes copy their text. Then close the picker and, if enabled, paste
-/// into the app that was in front. Returns what was copied: "link", "file" or "text".
+/// thumbnail frame). GIFs go in the format the app you came from plays (see `gif_format`).
+/// Text memes copy their text. Then close the picker and, if enabled, paste into the app that
+/// was in front. Returns what was copied: "link", "file", "mp4", "picture" or "text".
 #[tauri::command]
 pub async fn picker_pick(app: AppHandle, state: State<'_, AppState>, id: i64, mode: String) -> CmdResult<String> {
     let item = state.lib.get_item(id)?;
     let copied = if item.summary.kind == Kind::Text {
         crate::clipboard::set_text(&item.text_body)?;
         "text"
+    } else if item.summary.kind == Kind::Gif && gif_format(paste_target(), &mode) == GifFormat::Mp4 {
+        crate::clipboard::set_files(&[crate::gifs::meme_as_mp4(&state, id).await?])?;
+        "mp4"
     } else {
+        // Apps other than Discord get the GIF itself: a link is only text there.
+        let mode = if item.summary.kind == Kind::Gif && gif_format(paste_target(), &mode) == GifFormat::Gif { "file".to_string() } else { mode };
         let client = state.discord.client();
         let picture = if mode == "picture" {
             match item.summary.kind {
@@ -196,12 +204,102 @@ pub async fn picker_pick(app: AppHandle, state: State<'_, AppState>, id: i64, mo
     };
 
     state.lib.mark_used(&[id])?;
+    finish_pick(app, &state).await?;
+    Ok(copied.to_string())
+}
 
+/// After something was copied: close the picker and, if enabled, paste. If the picker was
+/// closed in the meantime (Esc, or a click elsewhere), it stays a copy.
+pub async fn finish_pick(app: AppHandle, state: &AppState) -> CmdResult<()> {
+    let open = app.get_webview_window(LABEL).is_some_and(|w| w.is_visible().unwrap_or(false));
     picker_hide(app);
-    if state.lib.get_setting(KEY_AUTOPASTE)?.as_deref() != Some("0") {
+    if open && state.lib.get_setting(KEY_AUTOPASTE)?.as_deref() != Some("0") {
         let _ = tokio::task::spawn_blocking(paste_into_previous).await;
     }
-    Ok(copied.to_string())
+    Ok(())
+}
+
+/// The kind of app a pick will be pasted into.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Target {
+    /// WhatsApp and Telegram: they play MP4s as GIFs.
+    Chat,
+    Discord,
+    Other,
+    /// No app, or Meme Store itself.
+    Unknown,
+}
+
+/// For the picker's hints: what it was opened from.
+#[tauri::command]
+pub fn picker_target() -> Target {
+    paste_target()
+}
+
+#[cfg(windows)]
+pub fn paste_target() -> Target {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowTextW, GetWindowThreadProcessId, IsWindow};
+
+    let hwnd = PREVIOUS.load(std::sync::atomic::Ordering::Relaxed) as windows_sys::Win32::Foundation::HWND;
+    if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
+        return Target::Unknown;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    if pid == std::process::id() {
+        return Target::Unknown;
+    }
+    let mut buf = [0u16; 1024];
+    let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    let title = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+    let mut exe = String::new();
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if !process.is_null() {
+            let mut len = buf.len() as u32;
+            if QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len) != 0 {
+                exe = String::from_utf16_lossy(&buf[..len as usize]);
+            }
+            CloseHandle(process);
+        }
+    }
+    target_of(&exe, &title)
+}
+
+#[cfg(not(windows))]
+pub fn paste_target() -> Target {
+    Target::Unknown
+}
+
+/// Which app a window is, from its program and (for sites in a browser) its title.
+fn target_of(exe: &str, title: &str) -> Target {
+    const BROWSERS: [&str; 14] = [
+        "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "zen", "librewolf", "chromium", "waterfox", "thorium", "floorp",
+        // Store apps share this one; their title is the app's name.
+        "applicationframehost",
+    ];
+    let name = exe.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    if name.starts_with("whatsapp") || name.starts_with("telegram") || name == "ayugram" {
+        return Target::Chat;
+    }
+    if name.starts_with("discord") || name == "vesktop" {
+        return Target::Discord;
+    }
+    if BROWSERS.contains(&name) {
+        // Unread counts come first: "(3) WhatsApp", "• Discord | #memes".
+        let title = title.trim_start_matches(|c: char| !c.is_alphabetic());
+        if title.starts_with("WhatsApp") || title.starts_with("Telegram") {
+            return Target::Chat;
+        }
+        if title.starts_with("Discord") {
+            return Target::Discord;
+        }
+    }
+    Target::Other
 }
 
 /// Bring back the window that was in front before the picker and press Ctrl+V in it. Skipped
@@ -246,3 +344,30 @@ fn paste_into_previous() {
 
 #[cfg(not(windows))]
 fn paste_into_previous() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_the_app_it_was_opened_from() {
+        let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        for (exe, title, expected) in [
+            (chrome, "WhatsApp - Google Chrome", Target::Chat),
+            (chrome, "(3) WhatsApp - Google Chrome", Target::Chat),
+            (r"C:\Program Files\Mozilla Firefox\firefox.exe", "(12) WhatsApp — Mozilla Firefox", Target::Chat),
+            (chrome, "Telegram Web - Google Chrome", Target::Chat),
+            (chrome, "• Discord | #memes | edit - Google Chrome", Target::Discord),
+            (chrome, "How to use WhatsApp on a PC - Google Chrome", Target::Other),
+            (chrome, "Instagram • Messages - Google Chrome", Target::Other),
+            (r"C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop\WhatsApp.Root.exe", "", Target::Chat),
+            (r"C:\Windows\System32\ApplicationFrameHost.exe", "WhatsApp", Target::Chat),
+            (r"D:\Telegram Desktop\Telegram.exe", "Mum", Target::Chat),
+            (r"C:\Users\me\AppData\Local\Discord\app-1.0\Discord.exe", "#memes | edit - Discord", Target::Discord),
+            (r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code\Code.exe", "discord.rs - meme-store", Target::Other),
+            ("", "", Target::Other),
+        ] {
+            assert_eq!(target_of(exe, title), expected, "{exe} | {title}");
+        }
+    }
+}

@@ -63,10 +63,11 @@
     {
       title: "Quick picker (Ctrl+Shift+Space from any app)",
       keys: [
-        ["Enter", "Paste the Discord link"],
+        ["Enter", "Paste the Discord link (GIFs: what the app you came from plays)"],
         ["Shift+Enter", "Paste the file"],
         ["Alt+Enter", "Paste it as a picture"],
-        ["Tab", "All / Favorites / GIFs / Videos / Pictures / Text"],
+        ["Tab", "All / Favorites / GIFs / Videos / Pictures / Text / Find GIFs"],
+        ["Ctrl+F", "Find GIFs: star or unstar the GIF"],
         ["Arrows", "Move"],
         ["Esc", "Clear, then close"],
       ],

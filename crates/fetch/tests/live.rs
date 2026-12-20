@@ -28,3 +28,20 @@ async fn live_links() {
         }
     }
 }
+
+/// Does Discord's GIF search still answer, and are its files where the app expects them?
+#[tokio::test]
+#[ignore]
+async fn live_gif_search() {
+    let f = meme_fetch::Fetcher::new(None, None);
+    assert!(!f.gif_trending().await.unwrap().is_empty());
+    let got = f.gif_search("sad cat").await.unwrap();
+    let g = got.iter().find(|g| !g.gif.is_empty()).expect("a GIF with a .gif address");
+    println!("{} found, first: {g:?}", got.len());
+    let dir = tempfile::tempdir().unwrap();
+    for (name, url) in [("a.mp4", &g.mp4), ("a.gif", &g.gif), ("a.webp", &g.webp)] {
+        let file = dir.path().join(name);
+        f.gif_download(url, &file).await.unwrap();
+        println!("{name}: {} bytes", std::fs::metadata(&file).unwrap().len());
+    }
+}
