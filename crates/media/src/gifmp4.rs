@@ -14,8 +14,10 @@ pub fn gif_to_mp4(ff: &Ffmpeg, src: &Path, dst: &Path) -> Result<()> {
         run_with_color_fix(ff, |cmd| {
             cmd.arg("-i").arg(src).args([
                 "-filter_complex",
-                // Even sides (H.264 needs them), on a white background of the same size.
-                "[0:v]format=rgba,scale=trunc(iw/2+0.5)*2:trunc(ih/2+0.5)*2:flags=lanczos,split[a][b];\
+                // Even sides (H.264 needs them), on a white background of the same size. Without a
+                // fixed rate ffmpeg moves frames by up to 0.3 s and forgets how long the last one
+                // stays; at 50 a second every GIF time fits, and repeated frames cost next to nothing.
+                "[0:v]fps=50,format=rgba,scale=trunc(iw/2+0.5)*2:trunc(ih/2+0.5)*2:flags=lanczos,split[a][b];\
                  [a]drawbox=x=0:y=0:w=iw:h=ih:color=white@1:t=fill:replace=1[white];[white][b]overlay=format=auto,format=yuv420p",
                 "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-movflags", "+faststart", "-f", "mp4",
             ]);
@@ -213,7 +215,7 @@ mod tests {
         assert_eq!((info.width, info.height), (Some(102), Some(76)));
         assert!((1300..=1700).contains(&info.duration_ms.unwrap()), "{info:?}");
         assert!(!edit::has_audio(&ff, &mp4).unwrap());
-        assert_eq!(frames(&ff, &mp4).lines().filter(|l| !l.starts_with('#')).count(), 15);
+        assert_eq!(frames(&ff, &mp4).lines().filter(|l| !l.starts_with('#')).count(), 75);
         let png = dir.path().join("frame.png");
         video_frame(&ff, &mp4, 500, &png, None).unwrap();
         let p = open_image(&png).unwrap().to_rgb8().get_pixel(20, 40).0;

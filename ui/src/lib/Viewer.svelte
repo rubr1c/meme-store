@@ -149,7 +149,7 @@
     else if (k === "l" && !ctrl && item) actions.copyDiscordLinks([item.id]);
     else if (k === "i" && !ctrl) toggleInfo();
     else if (k === "t" && !ctrl && item) actions.addTags([item.id]);
-    else if (k === "e" && !ctrl && item?.kind === "video" && store.view !== "trash") openEditor();
+    else if (k === "e" && !ctrl && (item?.kind === "video" || item?.kind === "gif") && store.view !== "trash") openEditor();
     else if (k === "c" && !ctrl && !e.shiftKey && item && item.kind !== "text" && store.view !== "trash") openMaker();
     else if ((e.key === "+" || e.key === "=") && !ctrl) zoomTo(scale * 1.25);
     else if (e.key === "-" && !ctrl) zoomTo(scale / 1.25);
@@ -203,7 +203,7 @@
         <button onclick={copyPicture} title={item.kind === "video" ? "Copy this frame as a picture (Ctrl+Shift+C)" : "Copy as a picture, for apps that don't take files (Ctrl+Shift+C)"}>
           <Icon name="image" />{item.kind === "video" ? "Copy frame" : "Copy picture"}
         </button>
-        {#if item.kind === "video" && store.view !== "trash"}
+        {#if (item.kind === "video" || item.kind === "gif") && store.view !== "trash"}
           <button onclick={openEditor} title="Trim, cut out parts or remove the sound (E)"><Icon name="scissors" />Edit</button>
         {/if}
         {#if store.view !== "trash"}

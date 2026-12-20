@@ -8,7 +8,8 @@
   // A small clip editor in the style of Medal / CapCut. The video is a clip on the timeline:
   // drag its ends to trim, split it at the playhead (S) and delete clips (Del); the rest closes
   // up. Crop with the handles on the picture; speed and sound in the side panel. Nothing is
-  // written until Save: ffmpeg then renders the clips (see crates/media/src/edit.rs).
+  // written until Save: ffmpeg then renders the clips (see crates/media/src/edit.rs). A GIF plays
+  // here as an MP4 made from it, but the edit is cut from the GIF itself (gifedit.rs).
   let { id }: { id: number } = $props();
 
   type Clip = { a: number; b: number };
@@ -25,7 +26,7 @@
     { label: "16:9", r: 16 / 9 },
     { label: "4:5", r: 4 / 5 },
   ];
-  const SPEEDS = [0.5, 1, 1.5, 2];
+  const SPEEDS = [0.5, 1, 1.5, 2, 3, 4];
 
   let item = $state<ItemDetail | null>(null);
   let video = $state<HTMLVideoElement>();
@@ -33,6 +34,8 @@
   let frame = $state<HTMLDivElement>();
   let scroller = $state<HTMLDivElement>();
   let strip = $state<string | null>(null);
+  /** What the player shows (for a GIF it is made first). */
+  let src = $state<string | undefined>();
   let dur = $state(0);
   let vw = $state(0);
   let vh = $state(0);
@@ -57,6 +60,8 @@
   let past: string[] = [];
   let future: string[] = [];
 
+  let gif = $derived(item?.kind === "gif");
+  let what = $derived(gif ? "GIF" : "video");
   let starts = $derived.by(() => {
     const out: number[] = [];
     let s = 0;
@@ -76,8 +81,16 @@
   );
 
   onMount(() => {
-    api.getItem(id).then((d) => (item = d), (e) => (toast(String(e), "error"), (store.editId = null)));
-    api.videoStrip(id).then((p) => (strip = p ? (fileSrc(p) ?? null) : null), () => {});
+    (async () => {
+      const d = await api.getItem(id);
+      item = d;
+      src = fileSrc(d.kind === "gif" ? await api.editSource(id) : d.media_path);
+      const p = await api.videoStrip(id).catch(() => null);
+      strip = p ? (fileSrc(p) ?? null) : null;
+    })().catch((e) => {
+      toast(String(e), "error");
+      store.editId = null;
+    });
     const un = listen<{ id: number; progress: number }>("edit-progress", (e) => {
       if (e.payload.id === id && saving != null) saving = e.payload.progress;
     });
@@ -224,6 +237,7 @@
     seek(side === "before" ? starts[i] : starts[i] + (s - c.a));
   }
   function toggleMute() {
+    if (gif) return;
     snapshot();
     mute = !mute;
   }
@@ -454,7 +468,7 @@
 
   async function close() {
     if (saving != null) return;
-    if (changed && !(await confirm("Throw away this edit?", "The video stays as it was.", { confirmLabel: "Throw away", danger: true }))) return;
+    if (changed && !(await confirm("Throw away this edit?", `The ${what} stays as it was.`, { confirmLabel: "Throw away", danger: true }))) return;
     store.editId = null;
   }
 
@@ -505,10 +519,10 @@
 
 <svelte:window onkeydowncapture={onKey} onresize={measure} />
 
-<div class="editor" role="dialog" aria-label="Edit video">
+<div class="editor" role="dialog" aria-label="Edit {what}">
   <div class="bar">
     <Icon name="scissors" />
-    <span class="title">Edit video</span>
+    <span class="title">Edit {what}</span>
     {#if item}<span class="faint name" title={displayName(item)}>{displayName(item)}</span>{/if}
     <div class="spacer"></div>
     <button class="ghost" onclick={close} disabled={saving != null}>Cancel</button>
@@ -525,7 +539,7 @@
           <!-- svelte-ignore a11y_media_has_caption -->
           <video
             bind:this={video}
-            src={fileSrc(item.media_path)}
+            {src}
             preload="auto"
             muted={mute}
             onloadedmetadata={loaded}
@@ -547,6 +561,7 @@
           </div>
         </div>
       {/if}
+      {#if !dur && saving == null}<div class="opening faint">Opening the {what}…</div>{/if}
       {#if saving != null}
         <div class="saving">
           <div>Saving the edit… {Math.round(saving * 100)}%</div>
@@ -571,18 +586,20 @@
       </section>
       <section>
         <h4>Speed</h4>
-        <div class="pills four">
+        <div class="pills">
           {#each SPEEDS as s (s)}
             <button class="pill" class:on={speed === s} onclick={() => setSpeed(s)}>{s}x</button>
           {/each}
         </div>
       </section>
-      <section>
-        <h4>Sound</h4>
-        <button class="switch" class:off={mute} onclick={toggleMute} title="Sound on / off (M)">
-          <span class="knob"></span>{mute ? "Off" : "On"}
-        </button>
-      </section>
+      {#if !gif}
+        <section>
+          <h4>Sound</h4>
+          <button class="switch" class:off={mute} onclick={toggleMute} title="Sound on / off (M)">
+            <span class="knob"></span>{mute ? "Off" : "On"}
+          </button>
+        </section>
+      {/if}
       <section class="out">
         <h4>Result</h4>
         <div class="mono big">{fmt(total / speed)}</div>
@@ -807,6 +824,9 @@
     border-radius: 4px;
     pointer-events: none;
   }
+  .opening {
+    position: absolute;
+  }
   .saving {
     position: absolute;
     inset: 0;
@@ -852,9 +872,6 @@
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 6px;
-  }
-  .pills.four {
-    grid-template-columns: repeat(4, 1fr);
   }
   .pill {
     justify-content: center;

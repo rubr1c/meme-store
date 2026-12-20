@@ -255,7 +255,7 @@
       actions.toggleFavorite(ids);
     } else if (e.key.toLowerCase() === "e" && !ctrl && !e.shiftKey && ids.length === 1 && store.view !== "trash") {
       const it = store.items[store.indexOf(ids[0])];
-      if (it?.kind !== "video") return;
+      if (it?.kind !== "video" && it?.kind !== "gif") return;
       e.preventDefault();
       store.editId = it.id;
     } else if (e.key.toLowerCase() === "c" && !ctrl && !e.shiftKey && ids.length === 1 && store.view !== "trash") {

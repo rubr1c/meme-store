@@ -252,9 +252,11 @@ pub(crate) fn run_with_progress(
     bail!("ffmpeg failed: {}", first_err.lines().last().unwrap_or_default())
 }
 
-/// A strip of `frames` small pictures across the video, for the editor's timeline.
+/// A strip of `frames` small pictures across the video, for the editor's timeline. `exact`: not
+/// the nearest keyframe but the frame itself (slower; for GIFs made into MP4s, which have few).
 /// Every picture is `tile_w`×`tile_h` (cropped to fill), so the strip can be stretched evenly.
-pub fn filmstrip(ff: &Ffmpeg, src: &Path, duration_ms: i64, frames: u32, tile_w: u32, tile_h: u32, dst: &Path) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+pub fn filmstrip(ff: &Ffmpeg, src: &Path, duration_ms: i64, exact: bool, frames: u32, tile_w: u32, tile_h: u32, dst: &Path) -> Result<()> {
     let n = frames.max(2) as i64;
     if let Some(p) = dst.parent() {
         std::fs::create_dir_all(p)?;
@@ -279,8 +281,11 @@ pub fn filmstrip(ff: &Ffmpeg, src: &Path, duration_ms: i64, frames: u32, tile_w:
             if let Some(bsf) = fix {
                 cmd.args(["-bsf:v", bsf]);
             }
-            // Only the keyframe at or before each point is decoded: close enough for a thumbnail.
-            cmd.args(["-noaccurate_seek", "-skip_frame", "nokey", "-ss", &secs(at), "-i"]).arg(src);
+            if !exact {
+                // Only the keyframe at or before each point is decoded: close enough.
+                cmd.args(["-noaccurate_seek", "-skip_frame", "nokey"]);
+            }
+            cmd.args(["-ss", &secs(at), "-i"]).arg(src);
         }
         cmd.args(["-filter_complex", &graph, "-frames:v", "1", "-q:v", "5"]).arg(dst);
         let out = cmd.output().context("running ffmpeg")?;
@@ -461,7 +466,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let src = sample(&ff, dir.path());
         let out = dir.path().join("strip.jpg");
-        filmstrip(&ff, &src, 10_000, 12, 96, 54, &out).unwrap();
+        filmstrip(&ff, &src, 10_000, false, 12, 96, 54, &out).unwrap();
         assert_eq!(image::image_dimensions(&out).unwrap(), (96 * 12, 54));
     }
 }

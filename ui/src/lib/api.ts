@@ -131,6 +131,8 @@ export const api = {
   /** Copy so it fits Discord's limit: the file, or a shrunk copy of it. */
   editVideo: (id: number, edit: { keep: [number, number][]; mute: boolean; crop: [number, number, number, number] | null; speed: number }, replace: boolean) =>
     invoke<{ id: number; replaced: boolean }>("edit_video", { id, ...edit, replace }),
+  /** What the editor plays for a GIF: an MP4 made from it. */
+  editSource: (id: number) => invoke<string>("edit_source", { id }),
   /** Put drawn text (a base64 PNG of w × (h + bar)) on a meme; returns the new meme's id. */
   addText: (id: number, overlay: string, w: number, h: number, bar: number) => invoke<number>("add_text", { id, overlay, w, h, bar }),
   videoStrip: (id: number) => invoke<string | null>("video_strip", { id }),

@@ -211,8 +211,8 @@
             ...(!many && store.tooBigForDiscord(it)
               ? [{ label: `Copy for Discord (shrink to ${store.discordMb} MB)`, icon: "discord", action: () => actions.copyForDiscord(it.id) }]
               : []),
-            ...(!many && it.kind === "video" && store.view !== "trash"
-              ? [{ label: "Edit video…", icon: "scissors", hint: "E", action: () => { store.editId = it.id; } }]
+            ...(!many && (it.kind === "video" || it.kind === "gif") && store.view !== "trash"
+              ? [{ label: it.kind === "gif" ? "Edit GIF…" : "Edit video…", icon: "scissors", hint: "E", action: () => { store.editId = it.id; } }]
               : []),
             ...(!many && store.view !== "trash"
               ? [{ label: "Add text…", icon: "type", hint: "C", action: () => { store.textId = it.id; } }]

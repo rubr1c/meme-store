@@ -349,7 +349,9 @@ pub async fn meme_as_mp4(state: &AppState, id: i64) -> CmdResult<PathBuf> {
         _ => return Err(CmdError("only GIFs and videos can be sent as a GIF".into())),
     };
     let hash = item.hash.unwrap_or_default();
-    let dst = state.lib.root().join("cache").join("mp4").join(format!("{}.mp4", &hash[..hash.len().min(16)]));
+    // "-2": GIFs made before 0.1.22 had wrong times.
+    let mark = if kind == Kind::Gif { "-2" } else { "" };
+    let dst = state.lib.root().join("cache").join("mp4").join(format!("{}{mark}.mp4", &hash[..hash.len().min(16)]));
     if dst.is_file() {
         return Ok(dst);
     }

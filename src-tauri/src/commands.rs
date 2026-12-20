@@ -612,7 +612,13 @@ pub struct EditResult {
     pub replaced: bool,
 }
 
-/// Cut a video meme down to the `keep` parts (ms) and save it as a new meme with the original's
+/// What the editor plays for a GIF: the same thing as an MP4, so it can be paused and searched.
+#[tauri::command]
+pub async fn edit_source(state: State<'_, AppState>, id: i64) -> CmdResult<String> {
+    Ok(crate::gifs::meme_as_mp4(&state, id).await?.to_string_lossy().into_owned())
+}
+
+/// Cut a video or GIF meme down to the `keep` parts (ms) and save it as a new meme with the original's
 /// folders and tags. With `replace` the original goes to the trash. The new file uploads to
 /// the vault like any new meme. Emits `edit-progress` {id, progress} while ffmpeg works.
 #[tauri::command]
@@ -628,12 +634,14 @@ pub async fn edit_video(
 ) -> CmdResult<EditResult> {
     use tauri::Emitter;
     let (path, kind) = state.lib.media_path(id)?.ok_or_else(|| CmdError("this meme's file is missing".into()))?;
-    if kind != Kind::Video {
-        return Err(CmdError("only videos can be edited".into()));
-    }
-    let ff = state.ffmpeg.clone().ok_or_else(|| CmdError("ffmpeg is needed to edit videos".into()))?;
+    let ext = match kind {
+        Kind::Video => "mp4",
+        Kind::Gif => "gif",
+        _ => return Err(CmdError("only videos and GIFs can be edited".into())),
+    };
+    let ff = state.ffmpeg.clone();
     let item = state.lib.get_item(id)?;
-    let tmp = state.lib.storage.tmp_path(&format!("edit-{id}-{}.mp4", now_ms()));
+    let tmp = state.lib.storage.tmp_path(&format!("edit-{id}-{}.{ext}", now_ms()));
     let emit = app.clone();
     let out = tmp.clone();
     let rendered = tokio::task::spawn_blocking(move || {
@@ -644,12 +652,17 @@ pub async fn edit_video(
             crop: crop.map(|[x, y, w, h]| meme_media::edit::Crop { x, y, w, h }),
             speed: speed.unwrap_or(1.0),
         };
-        meme_media::edit::cut_video(&ff, &path, &edit, &out, |p| {
+        let tell = |p: f32| {
             if p - last >= 0.02 || p >= 1.0 {
                 last = p;
                 let _ = emit.emit("edit-progress", serde_json::json!({ "id": id, "progress": p }));
             }
-        })
+        };
+        if kind == Kind::Gif {
+            return meme_media::gifedit::cut_gif(&path, &edit, &out, tell);
+        }
+        let ff = ff.ok_or_else(|| anyhow::anyhow!("ffmpeg is needed to edit videos"))?;
+        meme_media::edit::cut_video(&ff, &path, &edit, &out, tell)
     })
     .await
     .map_err(|e| CmdError(e.to_string()))?;
@@ -657,7 +670,7 @@ pub async fn edit_video(
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
     }
-    let id = add_made(&state, &item, &tmp, "edited", "mp4", replace)?;
+    let id = add_made(&state, &item, &tmp, "edited", ext, replace)?;
     Ok(EditResult { id, replaced: replace })
 }
 
@@ -718,14 +731,23 @@ pub async fn add_text(app: AppHandle, state: State<'_, AppState>, id: i64, overl
 pub async fn video_strip(state: State<'_, AppState>, id: i64) -> CmdResult<Option<String>> {
     let Some(ff) = state.ffmpeg.clone() else { return Ok(None) };
     let Some(info) = state.lib.media_info(id)? else { return Ok(None) };
-    let (Some(hash), Some((path, Kind::Video))) = (info.hash.clone(), state.lib.media_path(id)?) else { return Ok(None) };
+    let (Some(hash), Some((path, kind @ (Kind::Video | Kind::Gif)))) = (info.hash.clone(), state.lib.media_path(id)?) else { return Ok(None) };
+    let gif = kind == Kind::Gif;
     let dst = state.lib.storage.root().join("cache").join("strips").join(format!("{}-24.jpg", &hash[..hash.len().min(16)]));
     if !dst.is_file() {
-        let Some(duration) = info.duration_ms.filter(|d| *d > 0) else { return Ok(None) };
+        let path = if gif { crate::gifs::meme_as_mp4(&state, id).await? } else { path };
         let out = dst.clone();
-        tokio::task::spawn_blocking(move || meme_media::edit::filmstrip(&ff, &path, duration, 24, 96, 54, &out))
-            .await
-            .map_err(|e| CmdError(e.to_string()))??;
+        let made = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
+            let known = info.duration_ms.filter(|d| *d > 0);
+            let Some(duration) = known.or(meme_media::probe_video(&ff, &path)?.duration_ms) else { return Ok(false) };
+            meme_media::edit::filmstrip(&ff, &path, duration, gif, 24, 96, 54, &out)?;
+            Ok(true)
+        })
+        .await
+        .map_err(|e| CmdError(e.to_string()))??;
+        if !made {
+            return Ok(None);
+        }
     }
     Ok(Some(dst.to_string_lossy().into_owned()))
 }

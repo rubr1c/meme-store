@@ -34,12 +34,10 @@ try {
   if ($procs) {
     Write-Log "closing the running app"
     $exe = ($procs | Select-Object -First 1).Path
-    $procs | ForEach-Object { [void]$_.CloseMainWindow() }
-    $procs | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
-    $procs = $procs | Where-Object { -not $_.HasExited }
-    if ($procs -and $exe) {
-      # Since 0.1.12 closing the window only hides it to the tray; "--quit" asks it to exit.
-      Write-Log "asking the app in the tray to quit"
+    if ($exe) {
+      # "--quit" asks the running app to exit. Never use CloseMainWindow() here: with the app in
+      # the tray, Windows takes the hidden helper window that listens for "--quit" for its main
+      # window, and closing that one left the app running (every other update, until 0.1.22).
       Start-Process -FilePath $exe -ArgumentList "--quit"
       $procs | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
       $procs = $procs | Where-Object { -not $_.HasExited }

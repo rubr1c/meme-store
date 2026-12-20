@@ -155,6 +155,7 @@ pub fn run() {
             commands::copy_for_discord,
             commands::edit_video,
             commands::add_text,
+            commands::edit_source,
             commands::video_strip,
             commands::discord_copy_limit,
             commands::set_discord_copy_limit,
