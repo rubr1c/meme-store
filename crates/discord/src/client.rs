@@ -110,6 +110,7 @@ pub struct Message {
     pub channel_id: String,
     #[serde(default)]
     pub content: String,
+    #[serde(default)]
     pub timestamp: String,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
@@ -343,6 +344,54 @@ impl Client {
 
     pub async fn delete_message(&self, channel_id: &str, message_id: &str) -> Result<(), ApiError> {
         self.send(Method::DELETE, &format!("/channels/{channel_id}/messages/{message_id}"), |r| r).await
+    }
+
+    /// Mark a message with an emoji (needs "Add Reactions" when nobody used that emoji yet).
+    pub async fn react(&self, channel_id: &str, message_id: &str, emoji: &str) -> Result<(), ApiError> {
+        let emoji: String = emoji.bytes().map(|b| format!("%{b:02X}")).collect();
+        self.send(Method::PUT, &format!("/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me"), |r| r)
+            .await
+    }
+
+    // ------------------------------------------------------------ commands (bot.rs)
+
+    /// The bot's own application: its id, owner and where it can be installed.
+    pub async fn application(&self) -> Result<serde_json::Value, ApiError> {
+        self.send(Method::GET, "/applications/@me", |r| r).await
+    }
+
+    pub async fn edit_application(&self, body: &serde_json::Value) -> Result<serde_json::Value, ApiError> {
+        self.send(Method::PATCH, "/applications/@me", |r| r.json(body)).await
+    }
+
+    /// Replace the bot's whole list of global commands.
+    pub async fn set_commands(&self, app_id: &str, commands: &serde_json::Value) -> Result<serde_json::Value, ApiError> {
+        self.send(Method::PUT, &format!("/applications/{app_id}/commands"), |r| r.json(commands)).await
+    }
+
+    /// Address of the live connection (`wss://…`).
+    pub async fn gateway_url(&self) -> Result<String, ApiError> {
+        let v: serde_json::Value = self.send(Method::GET, "/gateway/bot", |r| r).await?;
+        v.get("url").and_then(|u| u.as_str()).map(str::to_string).ok_or_else(|| ApiError::Network("Discord sent no gateway address".into()))
+    }
+
+    /// Answer a command, a suggestion request or a button press. Discord wants this within 3 s.
+    pub async fn interaction_callback(&self, id: &str, token: &str, body: &serde_json::Value) -> Result<(), ApiError> {
+        self.send(Method::POST, &format!("/interactions/{id}/{token}/callback"), |r| r.json(body)).await
+    }
+
+    /// Fill in an answer that was put off with "thinking…".
+    pub async fn edit_original(&self, app_id: &str, token: &str, body: &serde_json::Value) -> Result<(), ApiError> {
+        let _: serde_json::Value = self.send(Method::PATCH, &format!("/webhooks/{app_id}/{token}/messages/@original"), |r| r.json(body)).await?;
+        Ok(())
+    }
+
+    pub async fn delete_original(&self, app_id: &str, token: &str) -> Result<(), ApiError> {
+        self.send(Method::DELETE, &format!("/webhooks/{app_id}/{token}/messages/@original"), |r| r).await
+    }
+
+    pub(crate) fn token(&self) -> &str {
+        &self.token
     }
 
     /// Upload one file as a new message in `channel_id`. One attempt: the caller's job queue

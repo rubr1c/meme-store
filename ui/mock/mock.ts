@@ -41,6 +41,8 @@ const gifList = (ids: string[]) =>
 const later = <T>(v: () => T, ms: number) => new Promise<T>((res, rej) => setTimeout(() => { try { res(v()); } catch (e) { rej(e); } }, ms));
 let notDuplicates: string[] = [];
 let discordMb = 10;
+let botSettings = { on: true, everyone: false, inbox_channel_id: null as string | null };
+let botAdded = false;
 let watches: { path: string; folder_id: number | null; since: number }[] = [{ path: "C:\\Users\\me\\Downloads", folder_id: 1, since: Date.now() }];
 /** Mock "close matches": `C0DE` stands for the OCR-misread `code`. */
 const fold = (s: string) => s.toLowerCase().replace(/0/g, "o").replace(/[1l|]/g, "i");
@@ -281,7 +283,14 @@ mockIPC(
           upload_limit: 50 * 1048576,
           backup: { enabled: true, interval_days: 7, last_at: Date.now() - 3 * 3600_000, last_size: 2_400_000, last_error: null, pending_changes: 41 },
           skipped: [3, 180 * 1048576],
+          commands: { state: botSettings.on ? "listening" : "off", error: null, user_install: botAdded, install_url: "https://discord.com/oauth2/authorize?client_id=123&integration_type=1&scope=applications.commands", instant_inbox: true, settings: { ...botSettings } },
         };
+      case "discord_set_commands":
+        botSettings = { ...args.settings };
+        return null;
+      case "discord_user_install":
+        botAdded = true;
+        return "https://discord.com/oauth2/authorize?client_id=123&integration_type=1&scope=applications.commands";
       case "discord_list_backups":
         return [
           { message_id: "b2", filename: "meme-store-backup-2026-12-06_0400.db.gz", size: 2_400_000, created_at: Date.now() - 3 * 3600_000 },

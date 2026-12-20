@@ -101,8 +101,19 @@ export interface SyncStatus {
 export interface DiscordStatus {
   connected: boolean; has_token: boolean; bot: DiscordUser | null; invite_url: string | null;
   settings: DiscordSettings; channels: ChannelCursor[]; sync: SyncStatus; upload_limit: number;
-  backup: BackupStatus; skipped: [number, number];
+  backup: BackupStatus; skipped: [number, number]; commands: DiscordCommands;
 }
+/** Switches for using the bot from inside Discord. */
+export interface BotSettings { on: boolean; everyone: boolean; inbox_channel_id: string | null }
+/** Whether `/meme` and "Save to Meme Store" work right now. */
+export interface CommandsStatus {
+  state: "" | "off" | "connecting" | "listening" | "error"; error: string | null;
+  /** The bot can be added to an account, so it also works in DMs and other servers. */
+  user_install: boolean; install_url: string | null;
+  /** New inbox posts are read at once (otherwise every 2 minutes). */
+  instant_inbox: boolean;
+}
+export interface DiscordCommands extends CommandsStatus { settings: BotSettings }
 export interface BackupStatus {
   enabled: boolean; interval_days: number; last_at: number | null; last_size: number; last_error: string | null; pending_changes: number;
 }
@@ -183,6 +194,9 @@ export const api = {
   discordSaveSettings: (settings: DiscordSettings, channels: { id: string; name: string }[]) =>
     invoke<void>("discord_save_settings", { settings, channels }),
   discordSyncNow: () => invoke<void>("discord_sync_now"),
+  discordSetCommands: (settings: BotSettings) => invoke<void>("discord_set_commands", { settings }),
+  /** Lets the bot be added to your account; returns the link that adds it. */
+  discordUserInstall: () => invoke<string>("discord_user_install"),
   discordRescanChannel: (channelId: string) => invoke<void>("discord_rescan_channel", { channelId }),
   discordDownloadSkipped: () => invoke<number>("discord_download_skipped"),
   discordSetBackupEnabled: (enabled: boolean) => invoke<void>("discord_set_backup_enabled", { enabled }),

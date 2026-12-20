@@ -3,13 +3,15 @@
 use crate::state::{AppState, CmdError, CmdResult};
 use meme_discord::client::{upload_limit, Channel, Guild, User};
 use meme_discord::backup::{self, BackupEntry, BackupStatus};
+use meme_discord::bot::{self, BotInfo, BotSettings};
+use meme_discord::gateway::{self, Event, Fatal};
 use meme_discord::sync::{self, ChannelCursor, DiscordSettings, LinkResult};
 use meme_discord::{ApiError, Client};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Notify;
 
 const KEYRING_SERVICE: &str = "meme-store";
@@ -18,8 +20,9 @@ const POLL_EVERY: Duration = Duration::from_secs(120);
 /// While a saved token can't connect (offline), try again this often.
 const RECONNECT_EVERY: Duration = Duration::from_secs(30);
 
-/// Bot permissions: View Channel, Send Messages, Attach Files, Read Message History.
-const INVITE_PERMISSIONS: u64 = 1024 | 2048 | 32768 | 65536;
+/// Bot permissions: View Channel, Send Messages, Attach Files, Read Message History, and
+/// Add Reactions (the ✅ on memes taken from the inbox channel).
+const INVITE_PERMISSIONS: u64 = 1024 | 2048 | 32768 | 65536 | 64;
 
 #[derive(Default)]
 pub struct DiscordState {
@@ -30,6 +33,14 @@ pub struct DiscordState {
     pub upload_limit: AtomicI64,
     /// Wakes the sync loop (e.g. after settings change or "Sync now").
     pub wake: Notify,
+    /// The live connection that commands arrive on.
+    pub commands: Mutex<CommandsStatus>,
+    /// Restarts that connection (token or its on/off switch changed).
+    pub commands_wake: Notify,
+    /// Open `/meme` previews.
+    pub sessions: bot::Sessions,
+    /// One look at the inbox channel at a time.
+    pub inbox: tokio::sync::Mutex<()>,
 }
 
 impl DiscordState {
@@ -49,6 +60,21 @@ pub struct SyncStatus {
     pub last_sync_at: Option<i64>,
 }
 
+/// Whether `/meme` and "Save to Meme Store" work right now.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CommandsStatus {
+    /// `off`, `connecting`, `listening` or `error`.
+    pub state: String,
+    pub error: Option<String>,
+    /// The bot can be added to an account (commands in DMs and other servers).
+    pub user_install: bool,
+    /// Link that adds it to the user's account.
+    pub install_url: Option<String>,
+    /// Discord tells the bot about new posts, so the inbox is read at once (otherwise on
+    /// the next sync, every 2 minutes).
+    pub instant_inbox: bool,
+}
+
 fn keyring() -> keyring::Result<keyring::Entry> {
     keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
 }
@@ -59,6 +85,7 @@ fn load_token() -> Option<String> {
 
 /// Connect with the saved token at startup and start the sync loop.
 pub fn start(app: AppHandle, state: &AppState) {
+    let app2 = app.clone();
     let discord = state.discord.clone();
     let lib = state.lib.clone();
     let jobs = state.jobs_notify.clone();
@@ -68,11 +95,195 @@ pub fn start(app: AppHandle, state: &AppState) {
                 tracing::warn!("Discord connect at startup failed: {e}");
                 set_status(&app, &discord, |s| s.last_error = Some(e.to_string()));
             }
+            discord.commands_wake.notify_one();
         }
         sync_loop(app, discord, lib, jobs).await;
     });
     let (discord, lib) = (state.discord.clone(), state.lib.clone());
     tauri::async_runtime::spawn(links_loop(discord, lib));
+    tauri::async_runtime::spawn(commands_loop(app2, state.discord.clone(), state.lib.clone(), state.jobs_notify.clone()));
+}
+
+// ------------------------------------------------------------------ commands in Discord
+
+fn set_commands(app: &AppHandle, discord: &DiscordState, f: impl FnOnce(&mut CommandsStatus)) {
+    let snapshot = {
+        let mut s = discord.commands.lock().unwrap();
+        f(&mut s);
+        s.clone()
+    };
+    let _ = app.emit("discord-commands", snapshot);
+}
+
+/// Append a line to `bot.log` next to the library (what the bot did in Discord and why it
+/// isn't listening, if it isn't). Started over once it passes 300 KB.
+fn bot_log(app: &AppHandle, line: &str) {
+    use std::io::Write;
+    tracing::info!("bot: {line}");
+    let Ok(dir) = app.path().app_data_dir() else { return };
+    let path = dir.join("bot.log");
+    if std::fs::metadata(&path).map(|m| m.len() > 300 * 1024).unwrap_or(false) {
+        let _ = std::fs::remove_file(&path);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{} {line}", utc_stamp(meme_core::now_ms()));
+    }
+}
+
+/// `2026-12-20 18:04:05Z` for a time in ms since 1970.
+fn utc_stamp(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Days since 1970 to a calendar date (Howard Hinnant's civil_from_days).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// Read the inbox channel now (if one is set). Also the first look after it was chosen,
+/// which only notes where the channel stands.
+async fn check_inbox(app: &AppHandle, discord: &DiscordState, lib: &meme_core::Library, jobs: &Notify) {
+    let Some(client) = discord.client() else { return };
+    let _one_at_a_time = discord.inbox.lock().await;
+    match bot::poll_inbox(lib, &client).await {
+        Ok(0) => {}
+        Ok(n) => {
+            bot_log(app, &format!("inbox: {n} new"));
+            jobs.notify_waiters();
+        }
+        Err(e) => bot_log(app, &format!("inbox: {e:#}")),
+    }
+}
+
+/// Keep the bot listening for `/meme`, "Save to Meme Store" and inbox posts while it is
+/// connected and switched on.
+async fn commands_loop(app: AppHandle, discord: Arc<DiscordState>, lib: Arc<meme_core::Library>, jobs: Arc<Notify>) {
+    let mut intents = gateway::INTENT_GUILD_MESSAGES | gateway::INTENT_MESSAGE_CONTENT;
+    // Wait here before the next try, unless something changes first.
+    let pause = |d: Duration| {
+        let discord = discord.clone();
+        async move {
+            tokio::select! {
+                _ = discord.commands_wake.notified() => {}
+                _ = tokio::time::sleep(d) => {}
+            }
+        }
+    };
+    loop {
+        let on = bot::load_bot_settings(&lib).on;
+        let Some(client) = discord.client().filter(|_| on) else {
+            set_commands(&app, &discord, |s| {
+                s.state = "off".into();
+                s.error = None;
+            });
+            pause(Duration::from_secs(15)).await;
+            continue;
+        };
+        set_commands(&app, &discord, |s| s.state = "connecting".into());
+        let ready = async {
+            let info = bot::prepare(&lib, &client).await?;
+            anyhow::Ok((info, client.gateway_url().await?))
+        };
+        let (info, url) = match ready.await {
+            Ok(x) => x,
+            Err(e) => {
+                bot_log(&app, &format!("can't start: {e:#}"));
+                set_commands(&app, &discord, |s| {
+                    s.state = "error".into();
+                    s.error = Some(format!("{e:#}"));
+                });
+                pause(Duration::from_secs(60)).await;
+                continue;
+            }
+        };
+        set_commands(&app, &discord, |s| {
+            s.user_install = info.user_install;
+            s.install_url = Some(info.install_url());
+            s.instant_inbox = intents != 0;
+        });
+        let info = Arc::new(info);
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (gw_client, gw_url) = (client.clone(), url.clone());
+        let task = tauri::async_runtime::spawn(async move { gateway::run(&gw_client, &gw_url, intents, tx).await });
+        let restart = loop {
+            let event = tokio::select! {
+                e = rx.recv() => e,
+                _ = discord.commands_wake.notified() => break true,
+            };
+            let Some(event) = event else { break false };
+            match event {
+                Event::Ready => {
+                    bot_log(&app, if info.user_install { "listening (server, DMs and other servers)" } else { "listening (the server only)" });
+                    set_commands(&app, &discord, |s| {
+                        s.state = "listening".into();
+                        s.error = None;
+                    });
+                    // Catch up on what was sent in while the app was closed.
+                    let (app, discord, lib, jobs) = (app.clone(), discord.clone(), lib.clone(), jobs.clone());
+                    tauri::async_runtime::spawn(async move { check_inbox(&app, &discord, &lib, &jobs).await });
+                }
+                Event::Reconnecting(why) => {
+                    bot_log(&app, &format!("reconnecting: {why}"));
+                    set_commands(&app, &discord, |s| s.state = "connecting".into());
+                }
+                Event::Interaction(it) => {
+                    let (app, discord, lib, jobs, client, info) = (app.clone(), discord.clone(), lib.clone(), jobs.clone(), client.clone(), info.clone());
+                    tauri::async_runtime::spawn(async move {
+                        let done = bot::handle(&lib, &client, &info, &discord.sessions, &it).await;
+                        // Suggestions come with every key press: not worth a line each.
+                        if it["type"].as_u64() != Some(4) {
+                            bot_log(&app, &done.log);
+                        }
+                        if done.queued {
+                            jobs.notify_waiters();
+                        }
+                    });
+                }
+                Event::Message { channel_id, from_bot } => {
+                    if !from_bot && bot::load_bot_settings(&lib).inbox_channel_id.as_deref() == Some(channel_id.as_str()) {
+                        let (app, discord, lib, jobs) = (app.clone(), discord.clone(), lib.clone(), jobs.clone());
+                        tauri::async_runtime::spawn(async move { check_inbox(&app, &discord, &lib, &jobs).await });
+                    }
+                }
+            }
+        };
+        if restart {
+            task.abort();
+            continue;
+        }
+        // The connection was given up.
+        match task.await {
+            // No leave to hear about new posts: commands still work, and the inbox is read
+            // on every sync instead.
+            Ok(Fatal::Intents) if intents != 0 => {
+                bot_log(&app, "Discord won't send new posts (Message Content Intent is off); the inbox is checked every 2 minutes instead");
+                intents = 0;
+            }
+            Ok(Fatal::Stopped) => {}
+            // The connection's task died: don't spin, try again in a while.
+            Err(e) => {
+                bot_log(&app, &format!("stopped: {e}"));
+                set_commands(&app, &discord, |s| s.state = "connecting".into());
+                pause(Duration::from_secs(30)).await;
+            }
+            Ok(fatal) => {
+                bot_log(&app, &format!("stopped: {fatal}"));
+                set_commands(&app, &discord, |s| {
+                    s.state = "error".into();
+                    s.error = Some(fatal.to_string());
+                });
+                pause(Duration::from_secs(5 * 60)).await;
+            }
+        }
+    }
 }
 
 /// Once a day, renew the saved Discord links so "Copy link" never has to wait for Discord.
@@ -138,6 +349,7 @@ async fn sync_loop(app: AppHandle, discord: Arc<DiscordState>, lib: Arc<meme_cor
                 match connect(&discord, &lib, &token).await {
                     Ok(_) => {
                         tracing::info!("Discord reconnected");
+                        discord.commands_wake.notify_one();
                         set_status(&app, &discord, |s| s.last_error = None);
                         jobs.notify_waiters();
                     }
@@ -150,6 +362,8 @@ async fn sync_loop(app: AppHandle, discord: Arc<DiscordState>, lib: Arc<meme_cor
         }
         if let Some(client) = discord.client() {
             run_sync(&app, &discord, &lib, &jobs, &client).await;
+            // Also here, in case the live connection missed a post.
+            check_inbox(&app, &discord, &lib, &jobs).await;
             if backup::due(&lib).unwrap_or(false) {
                 let limit = discord.upload_limit.load(Ordering::Relaxed);
                 match backup::backup_now(&lib, &client, if limit > 0 { limit } else { upload_limit(None) }).await {
@@ -279,6 +493,15 @@ pub struct DiscordStatus {
     backup: BackupStatus,
     /// Files skipped for being over the size limit: count and total bytes.
     skipped: (i64, i64),
+    /// Using the bot from inside Discord.
+    commands: CommandsView,
+}
+
+#[derive(Serialize)]
+pub struct CommandsView {
+    #[serde(flatten)]
+    status: CommandsStatus,
+    settings: BotSettings,
 }
 
 #[tauri::command]
@@ -298,7 +521,39 @@ pub async fn discord_status(state: State<'_, AppState>) -> CmdResult<DiscordStat
         upload_limit: d.upload_limit.load(Ordering::Relaxed),
         backup: backup::status(&state.lib)?,
         skipped: sync::skipped_downloads(&state.lib)?,
+        commands: CommandsView { status: d.commands.lock().unwrap().clone(), settings: bot::load_bot_settings(&state.lib) },
     })
+}
+
+/// Switch the bot's commands on or off, open `/meme` to the server, choose the inbox channel.
+#[tauri::command]
+pub async fn discord_set_commands(app: AppHandle, state: State<'_, AppState>, settings: BotSettings) -> CmdResult<()> {
+    let before = bot::load_bot_settings(&state.lib);
+    bot::save_bot_settings(&state.lib, &settings)?;
+    if before.on != settings.on {
+        state.discord.commands_wake.notify_one();
+    }
+    if before.inbox_channel_id != settings.inbox_channel_id {
+        // Note where the channel stands now, so only posts from this moment on are added.
+        check_inbox(&app, &state.discord, &state.lib, &state.jobs_notify).await;
+    }
+    Ok(())
+}
+
+/// Let the bot be added to the user's own account (so its commands work in DMs and other
+/// servers) and return the link that adds it.
+#[tauri::command]
+pub async fn discord_user_install(app: AppHandle, state: State<'_, AppState>) -> CmdResult<String> {
+    let client = require_client(&state)?;
+    let info: BotInfo = bot::enable_user_install(&state.lib, &client).await?;
+    let url = info.install_url();
+    set_commands(&app, &state.discord, |s| {
+        s.user_install = info.user_install;
+        s.install_url = Some(url.clone());
+    });
+    // The running connection keeps the old application details: start it again.
+    state.discord.commands_wake.notify_one();
+    Ok(url)
 }
 
 fn current_upload_limit(state: &AppState) -> i64 {
@@ -367,6 +622,7 @@ pub async fn discord_connect(state: State<'_, AppState>, token: String) -> CmdRe
     let me = connect(&state.discord, &state.lib, &token).await?;
     keyring()?.set_password(&token)?;
     state.discord.wake.notify_one();
+    state.discord.commands_wake.notify_one();
     Ok(me)
 }
 
@@ -377,6 +633,7 @@ pub async fn discord_disconnect(state: State<'_, AppState>) -> CmdResult<()> {
     }
     *state.discord.client.write().unwrap() = None;
     *state.discord.bot.write().unwrap() = None;
+    state.discord.commands_wake.notify_one();
     Ok(())
 }
 

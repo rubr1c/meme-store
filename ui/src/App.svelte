@@ -172,6 +172,9 @@
         if (store.discord) store.discord.sync = e.payload;
         if (!e.payload.running) store.refreshDiscord();
       }),
+      listen<import("./lib/api").CommandsStatus>("discord-commands", (e) => {
+        if (store.discord) store.discord.commands = { ...store.discord.commands, ...e.payload };
+      }),
       listen<{ id: number; summary: import("./lib/api").ItemSummary | null }>("item-updated", (e) => {
         if (e.payload.summary) store.patchItem(e.payload.id, e.payload.summary);
         if (e.payload.id === store.focusId) store.detailVersion++;

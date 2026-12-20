@@ -84,6 +84,17 @@ What happens next:
 - **Backups**: your library database (tags, folders, text in images, Discord links) is backed up to the vault channel once a week (change the number of days in the Discord panel; it skips the backup if nothing changed); the last 5 are kept. Meme files are already on Discord. On a new PC: connect the bot, pick the same server and vault, then *Restore…*; missing files are downloaded again from Discord.
 - **Copy Discord link**: copies a working link to the meme with no upload. Expired links are refreshed through Discord's `attachments/refresh-urls` endpoint first. *Copy message link* (in the detail panel) gives a link that never expires.
 
+### Using it from inside Discord
+
+Section 5 of the Discord panel. It works while Meme Store is running (the tray counts), because the bot is the app itself.
+
+- **`/meme`**: start typing and pick one of the suggestions (each shows the meme's title and the words on it) to post that meme: its Discord link, so nothing is uploaded, or the words of a text meme. Or type words and press Enter without picking: a preview only you can see opens, with ◀ ▶ to go through the matches and **Send** to post the one you want.
+- **Save to Meme Store**: hold (phone) or right-click a message, then *Apps › Save to Meme Store*. Its pictures, videos and GIFs are added to the library, in no folder (see *Tidy up › No folder*). A message that only has a link (an X post, a video page) has that link fetched. From your own server the meme keeps pointing at that message; from anywhere else it is downloaded and goes to the vault like any new meme, because that message can be deleted by someone else.
+- **Inbox channel**: pick a channel of your server. Memes and links posted there from then on are added the same way and get a ✅ once the app has them; what was posted while the app was closed is picked up when it starts.
+- **In DMs and other servers**: click *Add to my account* and choose Authorize in the browser. The commands then follow you into any chat.
+- Only you (the owner of the bot's application) can use the commands. *Let everyone in my server use /meme* opens the search, never the saving.
+- `%APPDATA%\com.memestore.desktop\bot.log` lists what the bot did and, if it isn't listening, why.
+
 ## Layout
 
 | Path | What |
@@ -91,7 +102,7 @@ What happens next:
 | `crates/core` | SQLite schema and migrations, content-addressed storage, search, persistent job queue |
 | `crates/media` | Thumbnails, perceptual hashes, ffmpeg probing and frames, video edits, text on memes, GIF conversion |
 | `crates/ocr` | `OcrEngine` trait, Windows OCR engine |
-| `crates/discord` | REST client (rate limits), history import, downloads, uploads, link refresh, backups |
+| `crates/discord` | REST client (rate limits), history import, downloads, uploads, link refresh, backups, the live connection (`gateway.rs`) and the commands used inside Discord (`bot.rs`) |
 | `crates/fetch` | Downloads from links: X posts (embed data, then fxtwitter), direct links, page previews, yt-dlp |
 | `src-tauri` | Tauri app: commands, background workers, clipboard, Discord sync loop |
 | `ui` | Svelte UI. `ui/mock/` is a dev-only harness: open `http://localhost:1420/mock/` after `npm run dev` to work on the UI without the backend |

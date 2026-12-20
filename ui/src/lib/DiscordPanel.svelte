@@ -2,7 +2,7 @@
   import Icon from "./Icon.svelte";
   import { onMount } from "svelte";
   import { store, toast, confirm } from "./store.svelte";
-  import { api, formatBytes, type BackupEntry, type DiscordChannel, type DiscordGuild, type DiscordSettings } from "./api";
+  import { api, formatBytes, type BackupEntry, type BotSettings, type DiscordChannel, type DiscordGuild, type DiscordSettings } from "./api";
 
   let token = $state("");
   let connecting = $state(false);
@@ -183,6 +183,34 @@
       toast(String(e), "error");
     } finally {
       restoring = false;
+    }
+  }
+
+  // ---- using the bot from inside Discord (these apply at once, no Save needed)
+  let adding = $state(false);
+
+  async function setCommands(patch: Partial<BotSettings>) {
+    if (!st) return;
+    try {
+      await api.discordSetCommands({ ...st.commands.settings, ...patch });
+    } catch (e) {
+      toast(String(e), "error");
+    }
+    await store.refreshDiscord();
+  }
+
+  /** Open Discord's page that adds the bot to the user's own account. */
+  async function addToAccount() {
+    adding = true;
+    try {
+      const url = await api.discordUserInstall();
+      await api.openUrl(url);
+      toast("Discord opened in your browser: choose Authorize to finish", "info", 7000);
+    } catch (e) {
+      toast(`Discord didn't allow that: ${e}. In the Developer Portal, open Installation and tick User Install, then try again.`, "error", 12000);
+    } finally {
+      adding = false;
+      store.refreshDiscord();
     }
   }
 
@@ -384,6 +412,54 @@
         </p>
       </section>
 
+      <!-- 5. Commands -->
+      <section>
+        <div class="step">5 · Use it from Discord</div>
+        <label class="check first">
+          <input type="checkbox" checked={st.commands.settings.on} onchange={(e) => setCommands({ on: e.currentTarget.checked })} />
+          Answer <b>/meme</b> and <b>Save to Meme Store</b> in Discord
+          <span class="state" class:on={st.commands.state === "listening"} class:bad={st.commands.state === "error"}>
+            {#if st.commands.state === "listening"}listening
+            {:else if st.commands.state === "connecting"}connecting…
+            {:else if st.commands.state === "error"}not working
+            {:else}off{/if}
+          </span>
+        </label>
+        {#if st.commands.error}<div class="err">{st.commands.error}</div>{/if}
+        <p class="faint small">
+          Type <b>/meme</b> and pick a suggestion to post that meme, or press Enter to page through the matches in a preview only you see.
+          Hold or right-click any message, then <b>Apps › Save to Meme Store</b>, to add its memes. Both work while Meme Store is running
+          (the tray counts).
+        </p>
+        {#if st.commands.settings.on}
+          <div class="row note">
+            <span>
+              {#if st.commands.user_install}Also in DMs and other servers, once the bot is added to your account.
+              {:else}Only in your server so far. Add the bot to your account to use it in DMs and other servers.{/if}
+            </span>
+            <div class="spacer"></div>
+            <button class="tiny" onclick={addToAccount} disabled={adding}><Icon name="external" size={12} />{adding ? "Opening…" : "Add to my account"}</button>
+          </div>
+          <label class="check">
+            <input type="checkbox" checked={st.commands.settings.everyone} onchange={(e) => setCommands({ everyone: e.currentTarget.checked })} />
+            Let everyone in my server use /meme (saving stays mine)
+          </label>
+          <div class="row inbox">
+            <label class="check inline" for="inbox">Inbox channel</label>
+            <select id="inbox" value={st.commands.settings.inbox_channel_id} onchange={(e) => setCommands({ inbox_channel_id: e.currentTarget.value || null })}>
+              <option value={null}>None</option>
+              {#each textChannels.filter((c) => c.id !== settings.vault_channel_id) as c (c.id)}<option value={c.id}>#{c.name}</option>{/each}
+            </select>
+          </div>
+          <p class="faint small">
+            Memes and links you post in the inbox channel (from your phone, say) are added to the library, in no folder, and get a ✅.
+            {#if st.commands.settings.inbox_channel_id && !st.commands.instant_inbox && st.commands.state === "listening"}
+              It is checked every 2 minutes: turn on Message Content Intent for the bot to make it instant.
+            {/if}
+          </p>
+        {/if}
+      </section>
+
       <section>
         <div class="step">Library folder name</div>
         <input type="text" bind:value={settings.folder_root} placeholder="Discord" />
@@ -505,6 +581,25 @@
   }
   .check.inline {
     margin-top: 0;
+  }
+  .check.first {
+    margin-top: 0;
+  }
+  .state {
+    margin-left: auto;
+    font: 600 10.5px/1 var(--mono);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-3);
+  }
+  .state.on {
+    color: var(--ok);
+  }
+  .state.bad {
+    color: var(--err);
+  }
+  .inbox {
+    margin-top: 10px;
   }
   .num.days {
     width: 64px;

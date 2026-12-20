@@ -220,7 +220,9 @@ impl Ctx {
         };
         let client = self.discord.client();
         let force = job.payload.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
-        if meme_discord::sync::download_ref(&self.lib, client.as_ref(), ref_id, force).await? == meme_discord::sync::Downloaded::Skipped {
+        // Memes handed to the bot (inbox channel, "Save to Meme Store") go into no folder.
+        let unfiled = job.payload.get("unfiled").and_then(|v| v.as_bool()).unwrap_or(false);
+        if meme_discord::sync::download_ref_to(&self.lib, client.as_ref(), ref_id, force, unfiled).await? == meme_discord::sync::Downloaded::Skipped {
             let _ = self.app.emit("discord-skipped", ());
             return Ok(());
         }
@@ -317,6 +319,9 @@ impl Ctx {
         }
         let folder_id = job.payload.get("folder_id").and_then(|v| v.as_i64());
         let tags: Vec<String> = job.payload.get("tags").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        // A note to use instead of the link (a meme saved from a Discord message elsewhere:
+        // its signed file link means nothing, the message's own link does).
+        let given_note = job.payload.get("note").and_then(|v| v.as_str()).map(str::to_string);
         let failed = |error: &str| {
             let _ = self.app.emit("link-failed", LinkFailed { url: url.clone(), error: error.to_string() });
         };
@@ -361,9 +366,10 @@ impl Ctx {
                 if out.created {
                     added += 1;
                     // The post text and the link are searchable and shown in the inspector.
-                    let note = match &fetched.text {
-                        Some(t) => format!("{t}\n\n{source}"),
-                        None => source.clone(),
+                    let note = match (&given_note, &fetched.text) {
+                        (Some(n), _) => n.clone(),
+                        (None, Some(t)) => format!("{t}\n\n{source}"),
+                        (None, None) => source.clone(),
                     };
                     lib.update_item(out.item_id, &ItemPatch { note: Some(note), ..Default::default() })?;
                 }

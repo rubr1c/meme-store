@@ -341,6 +341,16 @@ impl Library {
         Ok(Some(SearchResult { items, total, fuzzy: true }))
     }
 
+    /// The start of the text read from each of these memes' pictures (memes without any are
+    /// left out).
+    pub fn ocr_snippets(&self, ids: &[i64], chars: usize) -> Result<std::collections::HashMap<i64, String>> {
+        let conn = self.read();
+        let list = serde_json::to_string(ids)?;
+        let mut stmt = conn.prepare_cached("SELECT o.item_id, substr(o.text, 1, ?2) FROM json_each(?1) j JOIN ocr o ON o.item_id = j.value")?;
+        let rows = stmt.query_map(rusqlite::params![list, chars as i64], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Grid entries for these memes, in this order (missing ones are left out).
     pub fn summaries(&self, ids: &[i64]) -> Result<Vec<ItemSummary>> {
         self.summaries_with(&self.read(), ids)

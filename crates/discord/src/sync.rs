@@ -194,15 +194,15 @@ pub struct PageOutcome {
     pub done: bool,
 }
 
-struct Found {
-    attachment_id: String,
-    filename: String,
-    size: i64,
-    url: String,
-    expires: Option<i64>,
+pub(crate) struct Found {
+    pub(crate) attachment_id: String,
+    pub(crate) filename: String,
+    pub(crate) size: i64,
+    pub(crate) url: String,
+    pub(crate) expires: Option<i64>,
 }
 
-fn media_in(msg: &Message) -> Vec<Found> {
+pub(crate) fn media_in(msg: &Message) -> Vec<Found> {
     let mut out = Vec::new();
     for a in &msg.attachments {
         let ext = a.filename.rsplit('.').next().unwrap_or("").to_lowercase();
@@ -261,7 +261,7 @@ fn record(lib: &Library, guild_id: &str, msgs: &[Message]) -> Result<usize> {
     Ok(queued)
 }
 
-fn max_id<'a>(a: Option<&'a str>, b: &'a str) -> &'a str {
+pub(crate) fn max_id<'a>(a: Option<&'a str>, b: &'a str) -> &'a str {
     match a {
         Some(a) if a.len() > b.len() || (a.len() == b.len() && a > b) => a,
         _ => b,
@@ -294,7 +294,9 @@ pub async fn backfill_page(lib: &Library, client: &Client, cur: &ChannelCursor) 
 
 /// Pick up messages posted since the last sync.
 pub async fn poll_new(lib: &Library, client: &Client, cur: &ChannelCursor) -> Result<usize, ApiError> {
-    let Some(mut after) = cur.newest_seen_id.clone() else { return Ok(0) };
+    // A channel that was empty when its history was read has no newest message yet: start
+    // from the very first one.
+    let mut after = cur.newest_seen_id.clone().unwrap_or_else(|| "0".into());
     let mut queued = 0;
     for _ in 0..50 {
         let msgs = client.messages(&cur.channel_id, Page::After(&after)).await?;
@@ -389,9 +391,15 @@ fn channel_folder(lib: &Library, channel_id: &str) -> Result<Option<i64>> {
     lib.ensure_folder_path(&[root.as_str(), channel.as_str()])
 }
 
-/// Download one Discord attachment into the library.
+/// Download one Discord attachment into the library, into its channel's folder.
 /// `force` ignores the "skip files over N MB" setting.
 pub async fn download_ref(lib: &Library, client: Option<&Client>, ref_id: i64, force: bool) -> Result<Downloaded, Failure> {
+    download_ref_to(lib, client, ref_id, force, false).await
+}
+
+/// [`download_ref`]; with `unfiled` the meme goes into no folder (memes the bot was handed:
+/// the inbox channel and "Save to Meme Store").
+pub async fn download_ref_to(lib: &Library, client: Option<&Client>, ref_id: i64, force: bool, unfiled: bool) -> Result<Downloaded, Failure> {
     let r = load_ref(lib, ref_id).map_err(retry)?.ok_or(Failure::Permanent { error: "reference was removed".into() })?;
     if let Some(item) = r.item_id {
         return Ok(Downloaded::Item(item));
@@ -479,7 +487,7 @@ pub async fn download_ref(lib: &Library, client: Option<&Client>, ref_id: i64, f
         Ok(s) => s,
         Err(e) => return Err(Failure::Permanent { error: format!("{e:#}") }),
     };
-    let folder = channel_folder(lib, &r.channel_id).map_err(retry)?;
+    let folder = if unfiled { None } else { channel_folder(lib, &r.channel_id).map_err(retry)? };
     let out = lib
         .register_stored(
             &stored,
