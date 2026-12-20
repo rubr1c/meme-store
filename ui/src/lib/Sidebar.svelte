@@ -10,6 +10,7 @@
     all: "grid",
     recent: "clock",
     fav: "star",
+    pinned: "pin",
     untagged: "tag",
     unfiled: "inbox",
     local: "upload",
@@ -22,7 +23,7 @@
   function count(v: View): number | undefined {
     const s = store.info?.stats;
     if (!s) return undefined;
-    return { all: s.items, recent: undefined, fav: s.favorites || undefined, untagged: s.untagged, unfiled: s.unfiled || undefined, local: s.not_on_discord || undefined, trash: s.trashed || undefined }[v];
+    return { all: s.items, recent: undefined, fav: s.favorites || undefined, pinned: s.pinned || undefined, untagged: s.untagged, unfiled: s.unfiled || undefined, local: s.not_on_discord || undefined, trash: s.trashed || undefined }[v];
   }
 
   let children = $derived.by(() => {
@@ -241,7 +242,7 @@
 
   <div class="scroll">
     <section>
-      {#each VIEWS.filter((v) => v.group === "main") as v (v.id)}
+      {#each VIEWS.filter((v) => v.group === "main" && (v.id !== "pinned" || store.info?.stats.pinned || store.view === "pinned")) as v (v.id)}
         {@render viewRow(v)}
       {/each}
     </section>

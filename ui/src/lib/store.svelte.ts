@@ -13,13 +13,14 @@ import {
   type TagCount,
 } from "./api";
 
-export type View = "all" | "recent" | "fav" | "untagged" | "unfiled" | "local" | "trash";
+export type View = "all" | "recent" | "fav" | "pinned" | "untagged" | "unfiled" | "local" | "trash";
 
 /** Sidebar views. "tidy" ones sit under "Tidy up", next to Duplicates. */
 export const VIEWS: { id: View; label: string; filter: string; group: "main" | "tidy" | "trash" }[] = [
   { id: "all", label: "All memes", filter: "", group: "main" },
   { id: "recent", label: "Recently used", filter: "is:recent", group: "main" },
   { id: "fav", label: "Favorites", filter: "is:fav", group: "main" },
+  { id: "pinned", label: "Pinned", filter: "is:pinned", group: "main" },
   { id: "untagged", label: "No tags", filter: "is:untagged", group: "tidy" },
   { id: "unfiled", label: "No folder", filter: "folder:none", group: "tidy" },
   { id: "local", label: "Not on Discord", filter: "is:nodiscord", group: "tidy" },
@@ -33,6 +34,7 @@ export const KINDS: { id: Kind | null; label: string }[] = [
   { id: "gif", label: "GIFs" },
   { id: "video", label: "Videos" },
   { id: "text", label: "Text" },
+  { id: "audio", label: "Sounds" },
 ];
 
 const PAGE = 400;
@@ -617,6 +619,43 @@ export const actions = {
     for (const id of ids) store.patchItem(id, { favorite: fav });
     store.detailVersion++;
     if (store.view === "fav") store.search(true);
+  },
+  /** Pin to the top of the quick picker, or take off it (all of `ids` follow the first). */
+  async togglePin(ids: number[]) {
+    if (!ids.length) return;
+    const first = store.items[store.indexOf(ids[0])];
+    const pin = !(first?.pinned ?? false);
+    try {
+      await api.setPinned(ids, pin);
+    } catch (e) {
+      return toast(String(e), "error");
+    }
+    for (const id of ids) store.patchItem(id, { pinned: pin });
+    store.detailVersion++;
+    toast(pin ? "Pinned to the top of the quick picker" : "Unpinned", "success", 3000);
+    await store.refreshSidebar();
+    if (store.view === "pinned") store.search(true);
+  },
+  /** A video's sound as a meme of its own. */
+  async saveSound(id: number) {
+    const slow = setTimeout(() => toast("Saving the sound…", "info", 60000), 400);
+    try {
+      const made = await api.saveSound(id);
+      dropToastsLike("Saving the sound");
+      await store.refreshAll();
+      toast("Saved the sound as a new meme", "success", 8000, {
+        label: "Undo",
+        run: async () => {
+          await api.trashItems([made]);
+          await store.refreshAll();
+        },
+      });
+    } catch (e) {
+      dropToastsLike("Saving the sound");
+      toast(String(e), "error");
+    } finally {
+      clearTimeout(slow);
+    }
   },
   /** Open the tag editor (T): suggestions from your tags, changes apply right away. */
   addTags(ids: number[]) {

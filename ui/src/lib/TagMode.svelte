@@ -136,6 +136,14 @@
       {:else if item.kind === "video"}
         <!-- svelte-ignore a11y_media_has_caption -->
         <video src={fileSrc(item.media_path)} autoplay muted loop controls></video>
+      {:else if item.kind === "audio"}
+        <!-- Played once, so you know what you are tagging. -->
+        <div class="sound">
+          {#if item.thumb_path}<img src={fileSrc(item.thumb_path)} alt="" draggable="false" />{/if}
+          {#key item.id}
+            <audio src={fileSrc(item.media_path)} controls autoplay></audio>
+          {/key}
+        </div>
       {:else}
         <img src={fileSrc(item.media_path)} alt="" draggable="false" />
       {/if}
@@ -219,6 +227,21 @@
   }
   .keys {
     font-size: 12px;
+  }
+  .sound {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    width: min(560px, 80%);
+  }
+  .sound img {
+    width: 100%;
+    border-radius: 10px;
+    background: #000;
+  }
+  .sound audio {
+    width: 100%;
   }
   .stage {
     position: relative;

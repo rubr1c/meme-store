@@ -216,6 +216,7 @@ impl Library {
                 tx.execute(
                     "UPDATE items SET
                        favorite = MAX(favorite, (SELECT favorite FROM items WHERE id = ?2)),
+                       pinned_at = COALESCE(pinned_at, (SELECT pinned_at FROM items WHERE id = ?2)),
                        title = CASE WHEN title = '' THEN (SELECT title FROM items WHERE id = ?2) ELSE title END,
                        note = CASE WHEN note = '' THEN (SELECT note FROM items WHERE id = ?2) ELSE note END,
                        created_at = MIN(created_at, (SELECT created_at FROM items WHERE id = ?2)),
@@ -290,6 +291,7 @@ mod tests {
         lib.add_to_folders(&[2], &[f]).unwrap();
         lib.add_tags(&[2], &["cat".into()], "manual").unwrap();
         lib.set_favorite(&[2], true).unwrap();
+        lib.set_pinned(&[2], true).unwrap();
         lib.mark_used(&[2]).unwrap();
         lib.conn()
             .execute(
@@ -306,6 +308,7 @@ mod tests {
         assert_eq!(kept.folders.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["reactions"]);
         assert_eq!(kept.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), vec!["cat"]);
         assert!(kept.summary.favorite);
+        assert!(kept.summary.pinned, "a pin on the copy stays with the kept meme");
         assert_eq!(kept.discord.len(), 1, "the Discord copy now belongs to the kept meme");
         assert_eq!(lib.recently_used(10).unwrap().iter().map(|i| i.id).collect::<Vec<_>>(), vec![1]);
         assert_eq!(lib.search(&crate::search::SearchRequest { query: "tag:cat".into(), ..Default::default() }).unwrap().items[0].id, 1);

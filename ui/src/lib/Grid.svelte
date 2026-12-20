@@ -4,6 +4,7 @@
   import { store, actions } from "./store.svelte";
   import { fileSrc, formatDuration, displayName, type ItemSummary } from "./api";
   import { startDrag, wasDragging, dragState, dragLabel } from "./drag.svelte";
+  import { sound } from "./sound.svelte";
   import { api } from "./api";
 
   let { onImport }: { onImport: (dir: boolean) => void } = $props();
@@ -41,6 +42,7 @@
 
   /** Width / height, kept within limits so very long screenshots stay usable. */
   function aspect(it: ItemSummary): number {
+    if (it.kind === "audio") return 16 / 9; // the shape of its waveform picture
     if (!it.width || !it.height) return 1;
     return Math.min(3, Math.max(0.42, it.width / it.height));
   }
@@ -195,6 +197,7 @@
     const ids = store.targetIds(it.id);
     const many = ids.length > 1;
     const isText = it.kind === "text";
+    const isSound = it.kind === "audio";
     const here = store.folderId;
     const items: MenuItem[] = [
       { label: "Open", icon: "eye", hint: "Enter", disabled: many, action: () => { store.viewerId = it.id; } },
@@ -204,7 +207,7 @@
         : [
             { label: many ? `Copy ${ids.length}` : "Copy", icon: "copy", hint: "Ctrl+C", action: () => actions.copyFiles(ids) },
             { label: many ? "Copy Discord links" : "Copy Discord link", icon: "link", hint: "L", action: () => actions.copyDiscordLinks(ids) },
-            ...(many
+            ...(many || isSound
               ? []
               : [{ label: it.kind === "video" ? "Copy picture (a frame)" : "Copy as picture", icon: "image", hint: "Ctrl+Shift+C", action: () => actions.copyImage(it.id) }]),
             ...(!many && (it.kind === "gif" || it.kind === "video") ? [{ label: it.kind === "gif" ? "Copy for WhatsApp" : "Copy as a GIF for WhatsApp", icon: "gif", action: () => actions.copyGifMp4(it.id) }] : []),
@@ -214,7 +217,7 @@
             ...(!many && (it.kind === "video" || it.kind === "gif") && store.view !== "trash"
               ? [{ label: it.kind === "gif" ? "Edit GIF…" : "Edit video…", icon: "scissors", hint: "E", action: () => { store.editId = it.id; } }]
               : []),
-            ...(!many && store.view !== "trash"
+            ...(!many && !isSound && store.view !== "trash"
               ? [{ label: "Add text…", icon: "type", hint: "C", action: () => { store.textId = it.id; } }]
               : []),
           ]),
@@ -226,6 +229,7 @@
         : []),
       { separator: true },
       { label: it.favorite ? "Unfavorite" : "Favorite", icon: "star", hint: "F", action: () => actions.toggleFavorite(ids) },
+      { label: it.pinned ? "Unpin from the picker" : "Pin in the picker", icon: "pin", hint: "P", action: () => actions.togglePin(ids) },
       { label: "Add tags…", icon: "tag", hint: "T", action: () => actions.addTags(ids) },
       { separator: true },
       ...(isText || many ? [] : [{ label: "Show in Explorer", icon: "external", action: () => api.revealItem(it.id) }]),
@@ -240,7 +244,7 @@
     const shown =
       store.view === "trash"
         ? items
-            .filter((m) => m.separator || !["folder", "folder-plus", "x", "star", "tag"].includes(m.icon ?? ""))
+            .filter((m) => m.separator || !["folder", "folder-plus", "x", "star", "pin", "tag"].includes(m.icon ?? ""))
             .filter((m, i, all) => !(m.separator && (i === 0 || all[i - 1].separator)))
         : items;
     menu = { x: e.clientX, y: e.clientY, items: shown };
@@ -344,14 +348,32 @@
           <!-- svelte-ignore a11y_media_has_caption -->
           <video src={fileSrc(it.media_path)} poster={fileSrc(it.thumb_path)} autoplay muted loop playsinline></video>
         {:else if src}
-          <img {src} alt="" loading="lazy" decoding="async" draggable="false" />
+          <img {src} alt="" loading="lazy" decoding="async" draggable="false" class:wave={it.kind === "audio"} />
         {:else}
-          <div class="placeholder"><Icon name={it.kind === "video" ? "video" : "image"} size={28} /></div>
+          <div class="placeholder"><Icon name={it.kind === "video" ? "video" : it.kind === "audio" ? "volume" : "image"} size={28} /></div>
+        {/if}
+        {#if it.kind === "audio"}
+          {@const playing = sound.id === it.id}
+          <!-- Plays here, without opening it. -->
+          <button
+            class="play"
+            class:on={playing}
+            onclick={(e) => { e.stopPropagation(); sound.toggle(it.id, fileSrc(it.media_path)); }}
+            onpointerdown={(e) => e.stopPropagation()}
+            ondblclick={(e) => e.stopPropagation()}
+            tabindex="-1"
+            title={playing ? "Stop" : "Play"}
+            aria-label={playing ? "Stop" : "Play"}
+          ><Icon name={playing ? "pause" : "play"} size={16} fill /></button>
+          {#if playing}<span class="played" style:width="{sound.progress * 100}%"></span>{/if}
+          <!-- A waveform doesn't say which sound it is: its name does. -->
+          <span class="sname"><span>{displayName(it)}</span></span>
         {/if}
 
         <div class="badges">
           {#if it.kind === "gif"}<span class="badge">GIF</span>{/if}
           {#if it.kind === "video"}<span class="badge"><Icon name="video" size={11} />{formatDuration(it.duration_ms)}</span>{/if}
+          {#if it.kind === "audio"}<span class="badge"><Icon name="volume" size={11} />{formatDuration(it.duration_ms)}</span>{/if}
           {#if it.on_discord}<span class="badge discord" title="Also on Discord"><Icon name="discord" size={11} /></span>{/if}
         </div>
         <!-- Quick copy on hover: no need to select the meme first. Acts on this meme only. -->
@@ -363,7 +385,12 @@
             <button class="icon" onclick={(e) => { e.stopPropagation(); actions.copyDiscordLinks([it.id]); }} title="Copy Discord link (no upload)" aria-label="Copy Discord link"><Icon name="link" size={13} /></button>
           {/if}
         </div>
-        {#if it.favorite}<span class="fav"><Icon name="star" size={14} fill /></span>{/if}
+        {#if it.favorite || it.pinned}
+          <span class="marks">
+            {#if it.pinned}<span class="fav" title="Pinned in the quick picker"><Icon name="pin" size={13} /></span>{/if}
+            {#if it.favorite}<span class="fav"><Icon name="star" size={14} fill /></span>{/if}
+          </span>
+        {/if}
         <button
           class="tick"
           class:on={store.selected.has(it.id)}
@@ -468,6 +495,68 @@
     place-items: center;
     color: var(--text-3);
   }
+  /* A sound's play button, in the middle of its waveform. */
+  .play {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 38px;
+    height: 38px;
+    margin: -19px 0 0 -19px;
+    padding: 0 0 0 2px;
+    border: none;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: rgba(17, 18, 20, 0.78);
+    color: var(--text);
+    cursor: pointer;
+    transition: background 0.12s var(--ease), transform 0.12s var(--ease);
+  }
+  .play:hover {
+    background: var(--accent);
+    color: var(--accent-fg);
+    transform: scale(1.06);
+  }
+  .play.on {
+    padding-left: 0;
+    background: var(--accent);
+    color: var(--accent-fg);
+  }
+  /* The waveform fills the tile, whatever its shape. */
+  .tile img.wave,
+  .rows .tile img.wave {
+    object-fit: fill;
+  }
+  .sname {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    top: calc(50% + 26px);
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .sname span {
+    max-width: 100%;
+    padding: 2px 7px;
+    border-radius: 3px;
+    background: rgba(17, 18, 20, 0.82);
+    color: var(--text);
+    font-size: 11.5px;
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .played {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 3px;
+    background: var(--accent);
+    pointer-events: none;
+  }
   .textcard {
     height: 100%;
     padding: 12px 12px 12px 14px;
@@ -518,10 +607,14 @@
     color: var(--text-2);
     padding: 0 4px;
   }
-  .fav {
+  .marks {
     position: absolute;
     top: 7px;
     right: 7px;
+    display: flex;
+    gap: 3px;
+  }
+  .fav {
     width: 20px;
     height: 20px;
     display: grid;

@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
   import { store, actions } from "./store.svelte";
+  import { sound } from "./sound.svelte";
   import { api, fileSrc, displayName, formatBytes, type ItemDetail } from "./api";
 
   let item = $derived(store.items[store.indexOf(store.viewerId ?? -1)]);
@@ -70,7 +71,7 @@
     if (!el) return;
     // Not passive: the wheel zooms the picture instead of scrolling the page.
     const onWheel = (e: WheelEvent) => {
-      if (item?.kind === "text") return;
+      if (item?.kind === "text" || item?.kind === "audio") return;
       e.preventDefault();
       zoomTo(scale * (e.deltaY < 0 ? 1.2 : 1 / 1.2), e.clientX, e.clientY);
     };
@@ -104,7 +105,8 @@
   }
 
   // ------------------------------------------------------------ video
-  let video: HTMLVideoElement | undefined = $state();
+  /** The video being shown, or the sound being played (same keys: Space, [ and ]). */
+  let video: HTMLVideoElement | HTMLAudioElement | undefined = $state();
   const RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2];
   let rate = $state(1);
   $effect(() => {
@@ -119,6 +121,11 @@
     const i = RATES.indexOf(rate);
     rate = RATES[Math.max(0, Math.min(RATES.length - 1, (i < 0 ? 3 : i) + d))];
   }
+
+  // A sound started from a tile stops when the viewer opens (it has its own player).
+  $effect(() => {
+    if (store.viewerId != null) sound.stop();
+  });
 
   // ------------------------------------------------------------ info panel
   let showInfo = $state(localStorage.getItem("viewerInfo") === "1");
@@ -143,14 +150,15 @@
     if (e.key === "Escape") store.viewerId = null;
     else if (e.key === "ArrowRight") step(1);
     else if (e.key === "ArrowLeft") step(-1);
-    else if (ctrl && e.shiftKey && k === "c" && item) copyPicture();
+    else if (ctrl && e.shiftKey && k === "c" && item && item.kind !== "audio") copyPicture();
     else if (ctrl && k === "c" && item) actions.copyFiles([item.id]);
     else if (k === "f" && !ctrl && item) actions.toggleFavorite([item.id]);
     else if (k === "l" && !ctrl && item) actions.copyDiscordLinks([item.id]);
     else if (k === "i" && !ctrl) toggleInfo();
     else if (k === "t" && !ctrl && item) actions.addTags([item.id]);
     else if (k === "e" && !ctrl && (item?.kind === "video" || item?.kind === "gif") && store.view !== "trash") openEditor();
-    else if (k === "c" && !ctrl && !e.shiftKey && item && item.kind !== "text" && store.view !== "trash") openMaker();
+    else if (k === "p" && !ctrl && !e.shiftKey && item && store.view !== "trash") actions.togglePin([item.id]);
+    else if (k === "c" && !ctrl && !e.shiftKey && item && item.kind !== "text" && item.kind !== "audio" && store.view !== "trash") openMaker();
     else if ((e.key === "+" || e.key === "=") && !ctrl) zoomTo(scale * 1.25);
     else if (e.key === "-" && !ctrl) zoomTo(scale / 1.25);
     else if (e.key === "0" && !ctrl) zoomTo(1);
@@ -200,17 +208,25 @@
         {#if store.tooBigForDiscord(item)}
           <button onclick={() => actions.copyForDiscord(item.id)} title="Copy a smaller copy that fits Discord's {store.discordMb} MB limit"><Icon name="discord" />Fit for Discord</button>
         {/if}
-        <button onclick={copyPicture} title={item.kind === "video" ? "Copy this frame as a picture (Ctrl+Shift+C)" : "Copy as a picture, for apps that don't take files (Ctrl+Shift+C)"}>
-          <Icon name="image" />{item.kind === "video" ? "Copy frame" : "Copy picture"}
-        </button>
+        {#if item.kind !== "audio"}
+          <button onclick={copyPicture} title={item.kind === "video" ? "Copy this frame as a picture (Ctrl+Shift+C)" : "Copy as a picture, for apps that don't take files (Ctrl+Shift+C)"}>
+            <Icon name="image" />{item.kind === "video" ? "Copy frame" : "Copy picture"}
+          </button>
+        {/if}
         {#if (item.kind === "video" || item.kind === "gif") && store.view !== "trash"}
           <button onclick={openEditor} title="Trim, cut out parts or remove the sound (E)"><Icon name="scissors" />Edit</button>
         {/if}
-        {#if store.view !== "trash"}
+        {#if item.kind !== "audio" && store.view !== "trash"}
           <button onclick={openMaker} title="Put text on it, as a new meme (C)"><Icon name="type" />Add text</button>
+        {/if}
+        {#if item.kind === "video" && store.view !== "trash"}
+          <button onclick={() => actions.saveSound(item.id)} title="Save this video's sound as a meme of its own (the video stays)"><Icon name="volume" />Save sound</button>
         {/if}
       {/if}
       <button class="icon" class:fav={item.favorite} onclick={() => actions.toggleFavorite([item.id])} title="Favorite (F)"><Icon name="star" fill={item.favorite} /></button>
+      {#if store.view !== "trash"}
+        <button class="icon" class:fav={item.pinned} onclick={() => actions.togglePin([item.id])} title={item.pinned ? "Unpin from the quick picker (P)" : "Pin to the top of the quick picker (P)"}><Icon name="pin" fill={item.pinned} /></button>
+      {/if}
       <button class="icon" class:on={showInfo} onclick={toggleInfo} title="Text, tags and folders (I)"><Icon name="text" /></button>
       <button class="icon" title="Close (Esc)" onclick={() => (store.viewerId = null)}><Icon name="x" /></button>
     </div>
@@ -218,6 +234,13 @@
     <div class="stage" bind:this={stage} role="presentation" onpointerdown={(e) => e.target === e.currentTarget && (store.viewerId = null)}>
       {#if item.kind === "text"}
         <div class="text selectable">{item.text_preview}</div>
+      {:else if item.kind === "audio"}
+        <div class="sound">
+          {#if item.thumb_path}<img src={fileSrc(item.thumb_path)} alt="" draggable="false" />{:else}<div class="nowave"><Icon name="volume" size={56} /></div>{/if}
+          {#key item.id}
+            <audio bind:this={video} src={fileSrc(item.media_path)} controls autoplay></audio>
+          {/key}
+        </div>
       {:else if item.kind === "video"}
         <!-- svelte-ignore a11y_media_has_caption -->
         <video
@@ -252,11 +275,13 @@
     {#if showInfo}
       <aside class="panel selectable">
         {#if detail && detail.id === item.id}
-          <div class="eyebrow">Text in it</div>
-          {#if detail.ocr_text?.trim()}
-            <p class="ocr">{detail.ocr_text}</p>
-          {:else}
-            <p class="faint">{item.kind === "text" ? "Text meme" : "No text found"}</p>
+          {#if item.kind !== "audio"}
+            <div class="eyebrow">Text in it</div>
+            {#if detail.ocr_text?.trim()}
+              <p class="ocr">{detail.ocr_text}</p>
+            {:else}
+              <p class="faint">{item.kind === "text" ? "Text meme" : "No text found"}</p>
+            {/if}
           {/if}
           <div class="eyebrow">Tags</div>
           <div class="chips">
@@ -332,6 +357,28 @@
     object-fit: contain;
     transform-origin: center center;
     will-change: transform;
+  }
+  .sound {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 18px;
+    width: min(720px, 100%);
+  }
+  .sound img,
+  .nowave {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    border-radius: 10px;
+    background: #000;
+  }
+  .nowave {
+    display: grid;
+    place-items: center;
+    color: var(--text-3);
+  }
+  .sound audio {
+    width: 100%;
   }
   .grab {
     cursor: grab;

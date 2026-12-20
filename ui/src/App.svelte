@@ -62,7 +62,7 @@
       title: directory ? "Import folders (subfolders become library folders)" : "Import memes",
       filters: directory
         ? undefined
-        : [{ name: "Memes", extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif", "mp4", "webm", "mov", "mkv", "m4v", "txt"] }],
+        : [{ name: "Memes", extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif", "mp4", "webm", "mov", "mkv", "m4v", "mp3", "m4a", "ogg", "opus", "wav", "flac", "aac", "txt"] }],
     });
     if (!sel) return;
     await importPaths(Array.isArray(sel) ? sel : [sel]);
@@ -256,6 +256,8 @@
       actions.remove(ids);
     } else if (e.key.toLowerCase() === "f" && !ctrl && ids.length) {
       actions.toggleFavorite(ids);
+    } else if (e.key.toLowerCase() === "p" && !ctrl && !e.shiftKey && ids.length && store.view !== "trash") {
+      actions.togglePin(ids);
     } else if (e.key.toLowerCase() === "e" && !ctrl && !e.shiftKey && ids.length === 1 && store.view !== "trash") {
       const it = store.items[store.indexOf(ids[0])];
       if (it?.kind !== "video" && it?.kind !== "gif") return;
@@ -263,7 +265,7 @@
       store.editId = it.id;
     } else if (e.key.toLowerCase() === "c" && !ctrl && !e.shiftKey && ids.length === 1 && store.view !== "trash") {
       const it = store.items[store.indexOf(ids[0])];
-      if (!it || it.kind === "text") return;
+      if (!it || it.kind === "text" || it.kind === "audio") return;
       e.preventDefault();
       store.textId = it.id;
     } else if (e.key === "T" && e.shiftKey && !ctrl && store.items.length && store.view !== "trash") {

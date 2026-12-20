@@ -18,7 +18,35 @@ const MIGRATIONS: &[Migration] = &[
     Migration { sql: include_str!("../migrations/005_trash_and_use_count.sql"), after: None },
     Migration { sql: include_str!("../migrations/006_gifs.sql"), after: None },
     Migration { sql: include_str!("../migrations/007_threads_and_shrunk.sql"), after: None },
+    Migration { sql: include_str!("../migrations/008_pins_and_sounds.sql"), after: Some(allow_audio) },
 ];
+
+/// Let `items.kind` be 'audio'. The kinds are a CHECK on the table, and SQLite has no
+/// statement that changes one. Rebuilding the table instead is not an option here: the
+/// migration runs inside a transaction, where foreign keys can't be switched off, so dropping
+/// the old `items` would delete every tag, folder and Discord link of every meme. So the
+/// stored table definition is edited in place, which is the way SQLite's own documentation
+/// gives for changes that don't touch the stored rows (https://sqlite.org/lang_altertable.html,
+/// "making other kinds of table schema changes", second procedure).
+fn allow_audio(conn: &Connection) -> Result<()> {
+    const OLD: &str = "CHECK (kind IN ('image','gif','video','text'))";
+    const NEW: &str = "CHECK (kind IN ('image','gif','video','text','audio'))";
+    let sql: String = conn.query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'items'", [], |r| r.get(0))?;
+    if sql.contains(NEW) {
+        return Ok(());
+    }
+    anyhow::ensure!(sql.matches(OLD).count() == 1, "the items table is not laid out as expected");
+    let version: i64 = conn.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+    conn.pragma_update(None, "writable_schema", true)?;
+    let changed = conn.execute("UPDATE sqlite_master SET sql = ?1 WHERE type = 'table' AND name = 'items'", [sql.replace(OLD, NEW)]);
+    // Bumping the schema version makes every connection (this one too) read the new definition.
+    let bumped = changed.and_then(|n| conn.pragma_update(None, "schema_version", version + 1).map(|_| n));
+    conn.pragma_update(None, "writable_schema", false)?;
+    anyhow::ensure!(bumped? == 1, "the items table was not found");
+    let check: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+    anyhow::ensure!(check == "ok", "the library failed its check after the change: {check}");
+    Ok(())
+}
 
 /// The quick picker (0.1.10) kept its recent picks in a setting: move them into
 /// `items.last_used_at`, newest first.
@@ -316,7 +344,13 @@ mod tests {
         let everything = |conn: &Connection| -> Vec<String> {
             let mut out = Vec::new();
             for table in ["items", "folders", "item_folders", "tags", "item_tags", "settings", "change_counter", "jobs", "discord_refs"] {
-                let mut st = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+                // Memes by the columns they had then (later versions add more).
+                let cols = if table == "items" {
+                    "id, kind, hash, ext, size, width, height, duration_ms, title, note, text_body, source_name, folder_id, phash, favorite, has_thumb, created_at, added_at, last_used_at, deleted_at, use_count"
+                } else {
+                    "*"
+                };
+                let mut st = conn.prepare(&format!("SELECT {cols} FROM {table}")).unwrap();
                 let n = st.column_count();
                 let rows = st
                     .query_map([], |r| (0..n).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<Result<Vec<_>, _>>())
@@ -389,5 +423,155 @@ mod tests {
         conn.execute("INSERT INTO import_cursors(channel_id, guild_id, name, parent_id, kind) VALUES ('t1', 'g', 'a thread', 'c1', 11)", []).unwrap();
         let under: i64 = conn.query_row("SELECT COUNT(*) FROM import_cursors WHERE parent_id = 'c1'", [], |r| r.get(0)).unwrap();
         assert_eq!(under, 1);
+    }
+
+    /// A library at schema 7 (a file on disk, as the real one is) with memes, tags, folders,
+    /// picture text and Discord links, migrated to the latest: nothing is lost, memes can be
+    /// pinned, and 'audio' is a kind.
+    #[test]
+    fn migrates_v7_library_to_pins_and_sounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            configure(&conn).unwrap();
+            for m in &MIGRATIONS[..7] {
+                conn.execute_batch(m.sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 7).unwrap();
+            conn.execute_batch(
+                "INSERT INTO folders(id, parent_id, name, created_at) VALUES (1, NULL, 'reactions', 0), (2, 1, 'cats', 0);
+                 INSERT INTO items(id, kind, hash, ext, size, width, height, duration_ms, title, note, text_body, source_name, phash, favorite, has_thumb, created_at, added_at, last_used_at, deleted_at, use_count) VALUES
+                   (1, 'image', 'h1', 'png', 10, 640, 480, NULL, 'compiles', 'from x', '', 'a.png', 77, 1, 1, 0, 5, 1000, NULL, 4),
+                   (2, 'gif', 'h2', 'gif', 20, 320, 240, NULL, '', '', '', 'b.gif', 78, 0, 1, 0, 6, NULL, NULL, 0),
+                   (3, 'video', 'h3', 'mp4', 30, 1280, 720, 9000, 'clip', '', '', 'c.mp4', 79, 0, 1, 0, 7, 2000, 3000, 1),
+                   (4, 'text', NULL, '', 0, NULL, NULL, NULL, 'pasta', '', 'navy seal', '', NULL, 0, 0, 0, 8, NULL, NULL, 0);
+                 INSERT INTO item_folders(item_id, folder_id, added_at) VALUES (1, 1, 0), (1, 2, 0), (2, 2, 0);
+                 INSERT INTO tags(id, name) VALUES (1, 'cat'), (2, 'code');
+                 INSERT INTO item_tags(item_id, tag_id, source) VALUES (1, 2, 'manual'), (2, 1, 'manual');
+                 INSERT INTO ocr(item_id, text, engine, done_at) VALUES (1, 'WHEN THE CODE COMPILES', 'x', 0);
+                 INSERT INTO discord_refs(id, item_id, guild_id, channel_id, message_id, attachment_id, filename, size, cdn_url, origin, posted_at, shrunk) VALUES
+                   (1, 1, 'g', 'c', 'm1', 'a1', 'a.png', 10, 'https://cdn/a1', 'imported', 7, 0),
+                   (2, 3, 'g', 'v', 'm2', 'a2', 'c.mp4', 9, 'https://cdn/a2', 'uploaded', 8, 1);
+                 INSERT INTO not_duplicates(a, b) VALUES (1, 2);
+                 INSERT INTO settings(key, value) VALUES ('picker_hotkey', 'Ctrl+Alt+M');",
+            )
+            .unwrap();
+            for id in 1..=4 {
+                crate::fts::reindex_item(&conn, id).unwrap();
+            }
+        }
+        // Every row of every table, as text (items by its old columns: it gains one).
+        let everything = |conn: &Connection| -> Vec<String> {
+            let mut out = Vec::new();
+            let items = "SELECT id, kind, hash, ext, size, width, height, duration_ms, title, note, text_body, source_name, folder_id, phash, favorite, has_thumb, created_at, added_at, last_used_at, deleted_at, use_count FROM items ORDER BY id";
+            let tables = ["folders", "item_folders", "tags", "item_tags", "ocr", "discord_refs", "not_duplicates", "settings", "jobs", "import_cursors", "gifs"];
+            for sql in std::iter::once(items.to_string()).chain(tables.iter().map(|t| format!("SELECT * FROM {t}"))) {
+                let mut st = conn.prepare(&sql).unwrap();
+                let n = st.column_count();
+                let rows = st
+                    .query_map([], |r| (0..n).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<Result<Vec<_>, _>>())
+                    .unwrap()
+                    .map(|r| format!("{sql}: {:?}", r.unwrap()));
+                out.extend(rows);
+            }
+            out
+        };
+        let before = everything(&Connection::open(&path).unwrap());
+        assert!(before.len() > 15);
+
+        // The way the app opens it: a copy is saved first, then it is upgraded.
+        let conn = open(&path).unwrap();
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v as usize, SCHEMA_VERSION);
+        assert_eq!(std::fs::read_dir(dir.path().join("backups")).unwrap().count(), 1, "a copy from before the upgrade");
+        assert_eq!(everything(&conn), before, "memes, folders, tags, picture text and Discord links untouched");
+        let check: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(check, "ok");
+        let broken: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(broken, 0);
+        let pinned: i64 = conn.query_row("SELECT COUNT(*) FROM items WHERE pinned_at IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(pinned, 0, "nothing is pinned to begin with");
+
+        // On the connection that did the upgrade: a sound can be added, nonsense still can't.
+        let add = |conn: &Connection, id: i64, kind: &str| {
+            conn.execute("INSERT INTO items(id, kind, hash, ext, size, created_at, added_at) VALUES (?1, ?2, ?3, 'mp3', 5, 0, 9)", rusqlite::params![id, kind, format!("s{id}")])
+        };
+        add(&conn, 10, "audio").unwrap();
+        assert!(add(&conn, 11, "hologram").is_err(), "the kinds are still checked");
+        conn.execute("UPDATE items SET pinned_at = 123 WHERE id = 1", []).unwrap();
+
+        // Search, the change counter and deleting with its cascade still work on the table.
+        crate::fts::reindex_item(&conn, 10).unwrap();
+        let hits: i64 = conn.query_row("SELECT COUNT(*) FROM items_fts WHERE items_fts MATCH 'compiles'", [], |r| r.get(0)).unwrap();
+        assert_eq!(hits, 1);
+        let n0: i64 = conn.query_row("SELECT n FROM change_counter", [], |r| r.get(0)).unwrap();
+        conn.execute("UPDATE items SET title = 'vine boom' WHERE id = 10", []).unwrap();
+        let n1: i64 = conn.query_row("SELECT n FROM change_counter", [], |r| r.get(0)).unwrap();
+        assert!(n1 > n0);
+        conn.execute("DELETE FROM items WHERE id = 2", []).unwrap();
+        let left: i64 = conn.query_row("SELECT COUNT(*) FROM item_tags WHERE item_id = 2", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+        drop(conn);
+
+        // A fresh connection (and a reader, as the UI uses) sees the same, and opening again
+        // changes nothing.
+        let again = open(&path).unwrap();
+        add(&again, 12, "audio").unwrap();
+        assert!(add(&again, 13, "hologram").is_err());
+        let sql: String = again.query_row("SELECT sql FROM sqlite_master WHERE name = 'items'", [], |r| r.get(0)).unwrap();
+        assert_eq!(sql.matches("'audio'").count(), 1);
+        let reader = open_reader(&path).unwrap();
+        let kinds: String = reader.query_row("SELECT group_concat(kind, ',') FROM (SELECT kind FROM items ORDER BY id)", [], |r| r.get(0)).unwrap();
+        assert_eq!(kinds, "image,video,text,audio,audio");
+        assert_eq!(std::fs::read_dir(dir.path().join("backups")).unwrap().count(), 1, "no second upgrade");
+    }
+
+    /// Upgrade a copy of a real library (never the real one) and check nothing was lost:
+    /// `MEME_STORE_DB_COPY=<copy of library.db> cargo test -p meme-core real_library -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn upgrades_a_copy_of_a_real_library() {
+        let Ok(path) = std::env::var("MEME_STORE_DB_COPY") else { return eprintln!("MEME_STORE_DB_COPY is not set: skipped") };
+        let path = std::path::PathBuf::from(path);
+        let tables = ["items", "item_folders", "folders", "item_tags", "tags", "ocr", "discord_refs", "import_cursors", "settings", "gifs", "not_duplicates"];
+        let counts = |conn: &Connection| -> Vec<(String, i64)> {
+            let mut out: Vec<(String, i64)> = tables.iter().map(|t| (t.to_string(), conn.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0)).unwrap())).collect();
+            // Every meme's own columns, as one number per column.
+            for col in ["length(kind)", "length(hash)", "size", "added_at", "created_at", "favorite", "use_count", "COALESCE(last_used_at, 0)", "COALESCE(deleted_at, 0)", "COALESCE(phash, 0) % 1000"] {
+                out.push((col.to_string(), conn.query_row(&format!("SELECT COALESCE(SUM({col}), 0) FROM items"), [], |r| r.get(0)).unwrap()));
+            }
+            out
+        };
+        let (before, from) = {
+            let conn = Connection::open(&path).unwrap();
+            (counts(&conn), conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap())
+        };
+        let conn = open(&path).unwrap();
+        let to: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        eprintln!("schema {from} -> {to}");
+        for (name, n) in &before {
+            eprintln!("  {name}: {n}");
+        }
+        assert_eq!(to as usize, SCHEMA_VERSION);
+        assert_eq!(counts(&conn), before);
+        let check: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(check, "ok");
+        let broken: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(broken, 0);
+        conn.execute("INSERT INTO items(kind, hash, ext, created_at, added_at) VALUES ('audio', 'test-sound', 'mp3', 0, 0)", []).unwrap();
+        assert!(conn.execute("INSERT INTO items(kind, hash, ext, created_at, added_at) VALUES ('hologram', 'test-x', 'x', 0, 0)", []).is_err());
+        let kinds: String = conn.query_row("SELECT group_concat(kind || '=' || n, ', ') FROM (SELECT kind, COUNT(*) n FROM items GROUP BY kind)", [], |r| r.get(0)).unwrap();
+        eprintln!("  kinds after: {kinds}");
+        let hits: i64 = conn.query_row("SELECT COUNT(*) FROM items_fts", [], |r| r.get(0)).unwrap();
+        eprintln!("  search index rows: {hits}");
+    }
+
+    /// A brand-new library takes sounds too.
+    #[test]
+    fn new_library_allows_audio() {
+        let conn = open_in_memory().unwrap();
+        conn.execute("INSERT INTO items(kind, hash, ext, created_at, added_at) VALUES ('audio', 'h', 'mp3', 0, 0)", []).unwrap();
+        assert!(conn.execute("INSERT INTO items(kind, hash, ext, created_at, added_at) VALUES ('hologram', 'i', 'x', 0, 0)", []).is_err());
     }
 }

@@ -1,6 +1,6 @@
 //! Make a copy of a meme that fits under a size limit (Discord's upload limit), keeping it as
 //! good as the limit allows: videos are re-encoded at the bitrate that fits, GIFs get a smaller
-//! palette, size and frame rate, big pictures become JPEGs.
+//! palette, size and frame rate, big pictures become JPEGs, sounds become MP3s at a lower bitrate.
 
 use crate::{command, probe_video, Ffmpeg, MediaKind};
 use anyhow::{bail, Context, Result};
@@ -14,6 +14,7 @@ pub fn shrink_to_fit(ff: Option<&Ffmpeg>, src: &Path, kind: MediaKind, limit: u6
         MediaKind::Video => shrink_video(ff.context("ffmpeg is needed to shrink videos")?, src, limit, &dst_dir.join(format!("{stem}.mp4"))),
         MediaKind::Gif => shrink_gif(ff.context("ffmpeg is needed to shrink GIFs")?, src, limit, &dst_dir.join(format!("{stem}.gif"))),
         MediaKind::Image => shrink_image(src, limit, &dst_dir.join(format!("{stem}.jpg"))),
+        MediaKind::Audio => crate::sound::shrink(ff.context("ffmpeg is needed to shrink sounds")?, src, limit, &dst_dir.join(format!("{stem}.mp3"))),
     }
 }
 

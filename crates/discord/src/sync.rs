@@ -26,6 +26,8 @@ pub const BIG_FILE_BYTES: i64 = 25 * 1024 * 1024;
 const MB: i64 = 1024 * 1024;
 
 const MEDIA_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif", "mp4", "webm", "mov", "mkv", "m4v"];
+/// Sounds (0.4.0). `.ogg` is here and not above: Discord's voice messages are `.ogg` too.
+const SOUND_EXTS: &[&str] = &["mp3", "m4a", "ogg", "oga", "opus", "wav", "flac", "aac"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscordSettings {
@@ -357,6 +359,9 @@ pub(crate) struct Found {
     pub(crate) size: i64,
     pub(crate) url: String,
     pub(crate) expires: Option<i64>,
+    /// A voice message: somebody talking, not a meme. The import leaves these out; saving
+    /// one on purpose (*Save to Meme Store*, the inbox channel) takes it.
+    pub(crate) voice: bool,
 }
 
 pub(crate) fn media_in(msg: &Message) -> Vec<Found> {
@@ -364,13 +369,15 @@ pub(crate) fn media_in(msg: &Message) -> Vec<Found> {
     for a in &msg.attachments {
         let ext = a.filename.rsplit('.').next().unwrap_or("").to_lowercase();
         let ct = a.content_type.as_deref().unwrap_or("");
-        if ct.starts_with("image/") || ct.starts_with("video/") || MEDIA_EXTS.contains(&ext.as_str()) {
+        let sound = ct.starts_with("audio/") || SOUND_EXTS.contains(&ext.as_str());
+        if ct.starts_with("image/") || ct.starts_with("video/") || MEDIA_EXTS.contains(&ext.as_str()) || sound {
             out.push(Found {
                 attachment_id: a.id.clone(),
                 filename: a.filename.clone(),
                 size: a.size,
                 url: a.url.clone(),
                 expires: url_expiry_ms(&a.url),
+                voice: sound && a.waveform.is_some(),
             });
         }
     }
@@ -388,6 +395,7 @@ pub(crate) fn media_in(msg: &Message) -> Vec<Found> {
                 size: 0,
                 expires: url_expiry_ms(&url),
                 url,
+                voice: false,
             });
         }
     }
@@ -401,7 +409,7 @@ fn record(lib: &Library, guild_id: &str, msgs: &[Message]) -> Result<usize> {
     let mut queued = 0;
     for m in msgs {
         let posted = snowflake_ms(&m.id).unwrap_or_else(now_ms);
-        for f in media_in(m) {
+        for f in media_in(m).into_iter().filter(|f| !f.voice) {
             let inserted = tx.execute(
                 "INSERT OR IGNORE INTO discord_refs(guild_id, channel_id, message_id, attachment_id, filename, size, cdn_url, url_expires_at, origin, posted_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'imported', ?9)",
@@ -970,4 +978,37 @@ pub async fn refresh_links_pass(lib: &Library, client: &Client, gap: std::time::
 pub async fn fresh_links(lib: &Library, client: Option<&Client>, ids: &[i64]) -> Result<Vec<LinkResult>> {
     let all = futures_util::future::join_all(ids.iter().map(|id| fresh_link(lib, client, *id))).await;
     all.into_iter().collect()
+}
+
+#[cfg(test)]
+mod sound_tests {
+    use super::*;
+
+    /// Sound files in a message are memes; a voice message is only taken when saved on purpose.
+    #[test]
+    fn sounds_are_found_and_voice_messages_marked() {
+        let msg: Message = serde_json::from_value(serde_json::json!({
+            "id": "10", "channel_id": "c1",
+            "attachments": [
+                { "id": "a1", "filename": "vine-boom.mp3", "size": 40000, "url": "https://cdn.discordapp.com/attachments/1/2/vine-boom.mp3", "content_type": "audio/mpeg" },
+                { "id": "a2", "filename": "bruh.OGG", "size": 9000, "url": "https://cdn.discordapp.com/attachments/1/2/bruh.OGG" },
+                { "id": "a3", "filename": "voice-message.ogg", "size": 12000, "url": "https://cdn.discordapp.com/attachments/1/2/voice-message.ogg", "content_type": "audio/ogg", "waveform": "AAAA", "duration_secs": 3.2 },
+                { "id": "a4", "filename": "notes.pdf", "size": 100, "url": "https://cdn.discordapp.com/attachments/1/2/notes.pdf", "content_type": "application/pdf" },
+                { "id": "a5", "filename": "cat.png", "size": 100, "url": "https://cdn.discordapp.com/attachments/1/2/cat.png", "content_type": "image/png" }
+            ]
+        }))
+        .unwrap();
+        let found = media_in(&msg);
+        let names: Vec<(&str, bool)> = found.iter().map(|f| (f.filename.as_str(), f.voice)).collect();
+        assert_eq!(names, vec![("vine-boom.mp3", false), ("bruh.OGG", false), ("voice-message.ogg", true), ("cat.png", false)]);
+
+        // The import of a channel's history leaves the voice message out.
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path().join("lib")).unwrap();
+        assert_eq!(record(&lib, "g", &[msg]).unwrap(), 3);
+        let conn = lib.conn();
+        let mut st = conn.prepare("SELECT filename FROM discord_refs ORDER BY id").unwrap();
+        let kept: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(kept, vec!["vine-boom.mp3", "bruh.OGG", "cat.png"]);
+    }
 }

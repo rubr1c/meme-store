@@ -418,6 +418,13 @@ pub fn clean_cache(root: &Path) {
             let _ = std::fs::remove_file(e.path());
         }
     }
+    // Sounds copied under their own names for pasting: one folder each.
+    for e in std::fs::read_dir(root.join("cache").join("sounds")).into_iter().flatten().flatten() {
+        let age = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if age.is_some_and(|a| a > old) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 #[cfg(test)]

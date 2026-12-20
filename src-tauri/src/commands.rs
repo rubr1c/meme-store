@@ -45,6 +45,12 @@ pub async fn set_favorite(state: State<'_, AppState>, ids: Vec<i64>, favorite: b
     Ok(state.lib.set_favorite(&ids, favorite)?)
 }
 
+/// Pin memes to the top of the quick picker, or take them off it.
+#[tauri::command]
+pub async fn set_pinned(state: State<'_, AppState>, ids: Vec<i64>, pinned: bool) -> CmdResult<()> {
+    Ok(state.lib.set_pinned(&ids, pinned)?)
+}
+
 #[tauri::command]
 pub async fn add_tags(state: State<'_, AppState>, ids: Vec<i64>, tags: Vec<String>) -> CmdResult<()> {
     Ok(state.lib.add_tags(&ids, &tags, "manual")?)
@@ -381,11 +387,43 @@ pub async fn import_status(state: State<'_, AppState>) -> CmdResult<ImportProgre
 
 // ------------------------------------------------------------------ clipboard & shell
 
+/// A sound under its own name (`vine boom.mp3`), for pasting: chat apps show a sound by its
+/// file name, and the library's own files are named by their hash. Linked (or copied, sounds
+/// are small) into `cache/sounds`, which is cleaned like the other caches.
+pub fn named_sound(lib: &meme_core::Library, id: i64) -> CmdResult<std::path::PathBuf> {
+    let item = lib.get_item(id)?;
+    let (path, _) = lib.media_path(id)?.ok_or_else(|| CmdError("this meme's file is missing".into()))?;
+    let name = if item.summary.title.trim().is_empty() { item.summary.source_name.clone() } else { item.summary.title.clone() };
+    let stem: String = std::path::Path::new(&name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c })
+        .take(80)
+        .collect();
+    let stem = stem.trim().trim_end_matches('.');
+    let hash = item.hash.clone().unwrap_or_default();
+    let dir = lib.storage.root().join("cache").join("sounds").join(&hash[..hash.len().min(16)]);
+    let dst = dir.join(format!("{}.{}", if stem.is_empty() { "sound" } else { stem }, item.summary.ext));
+    if !dst.is_file() {
+        // An older copy under another name (the title changed) goes.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        if std::fs::hard_link(&path, &dst).is_err() {
+            std::fs::copy(&path, &dst)?;
+        }
+    }
+    Ok(dst)
+}
+
 fn file_paths(state: &AppState, ids: &[i64]) -> CmdResult<Vec<std::path::PathBuf>> {
     let mut out = Vec::new();
     for id in ids {
-        if let Some((p, _)) = state.lib.media_path(*id)? {
-            out.push(p);
+        match state.lib.media_path(*id)? {
+            Some((_, Kind::Audio)) => out.push(named_sound(&state.lib, *id)?),
+            Some((p, _)) => out.push(p),
+            None => {}
         }
     }
     if out.is_empty() {
@@ -409,10 +447,10 @@ pub async fn copy_image(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     let item = state.lib.get_item(id)?;
     let path = match item.summary.kind {
         Kind::Video => item.summary.thumb_path.clone(),
-        Kind::Text => None,
+        Kind::Text | Kind::Audio => None,
         _ => item.summary.media_path.clone(),
     }
-    .ok_or_else(|| CmdError("no image to copy".into()))?;
+    .ok_or_else(|| CmdError(if item.summary.kind == Kind::Audio { "a sound has no picture to copy" } else { "no image to copy" }.into()))?;
     tokio::task::spawn_blocking(move || clipboard::set_image(std::path::Path::new(&path)))
         .await
         .map_err(|e| CmdError(e.to_string()))??;
@@ -582,6 +620,7 @@ pub async fn small_copy(lib: &meme_core::Library, ffmpeg: Option<meme_media::Ffm
         Kind::Video => meme_media::MediaKind::Video,
         Kind::Gif => meme_media::MediaKind::Gif,
         Kind::Image => meme_media::MediaKind::Image,
+        Kind::Audio => meme_media::MediaKind::Audio,
         Kind::Text => anyhow::bail!("text memes have no file"),
     };
     let limit_mb = limit / 1_048_576;
@@ -758,6 +797,7 @@ pub async fn add_text(app: AppHandle, state: State<'_, AppState>, id: i64, overl
         Kind::Gif => meme_media::MediaKind::Gif,
         Kind::Video => meme_media::MediaKind::Video,
         Kind::Text => return Err(CmdError("text memes have no picture to write on".into())),
+        Kind::Audio => return Err(CmdError("a sound has no picture to write on".into())),
     };
     let png = base64::engine::general_purpose::STANDARD.decode(overlay).map_err(|e| CmdError(format!("reading the text: {e}")))?;
     let stamp = now_ms();
@@ -778,6 +818,26 @@ pub async fn add_text(app: AppHandle, state: State<'_, AppState>, id: i64, overl
     .map_err(|e| CmdError(e.to_string()));
     let _ = std::fs::remove_file(&text);
     add_made(&state, &item, &tmp, "meme", made??, false)
+}
+
+/// Save a video's sound as a meme of its own (an MP3), with the video's folders, tags, title
+/// and note. The video stays as it is. Returns the new meme's id.
+#[tauri::command]
+pub async fn save_sound(state: State<'_, AppState>, id: i64) -> CmdResult<i64> {
+    let ff = state.ffmpeg.clone().ok_or_else(|| CmdError("ffmpeg is needed to save a video's sound".into()))?;
+    let item = state.lib.get_item(id)?;
+    let (path, kind) = state.lib.media_path(id)?.ok_or_else(|| CmdError("this meme's file is missing".into()))?;
+    if kind != Kind::Video {
+        return Err(CmdError("only videos have a sound to save".into()));
+    }
+    let tmp = state.lib.storage.tmp_path(&format!("sound-{id}-{}.mp3", now_ms()));
+    let out = tmp.clone();
+    let made = tokio::task::spawn_blocking(move || meme_media::sound::from_video(&ff, &path, &out)).await.map_err(|e| CmdError(e.to_string()))?;
+    if let Err(e) = made {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    add_made(&state, &item, &tmp, "sound", "mp3", false)
 }
 
 /// A strip of small frames across a video for the editor's timeline (made once, then cached).

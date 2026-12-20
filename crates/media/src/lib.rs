@@ -10,6 +10,7 @@ pub mod edit;
 pub mod gifedit;
 pub mod gifmp4;
 pub mod shrink;
+pub mod sound;
 
 pub const THUMB_SIZE: u32 = 512;
 
@@ -18,6 +19,8 @@ pub enum MediaKind {
     Image,
     Gif,
     Video,
+    /// A sound: no picture of its own (its thumbnail is a drawing of the waveform).
+    Audio,
 }
 
 /// Locations of the ffmpeg/ffprobe executables.
@@ -170,6 +173,14 @@ pub fn make_thumbnail(ff: Option<&Ffmpeg>, src: &Path, kind: MediaKind, dst: &Pa
             let _ = std::fs::remove_file(&tmp);
             res?;
             Ok((info.width.unwrap_or(0) as u32, info.height.unwrap_or(0) as u32))
+        }
+        MediaKind::Audio => {
+            let ff = ff.ok_or_else(|| anyhow!("ffmpeg not found (needed to draw a sound)"))?;
+            let tmp = dst.with_extension("wave.png");
+            let res = sound::waveform(ff, src, &tmp).and_then(|_| open_image(&tmp)).and_then(|img| save_thumb(&img, dst));
+            let _ = std::fs::remove_file(&tmp);
+            res?;
+            Ok((0, 0))
         }
     }
 }

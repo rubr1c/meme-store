@@ -135,12 +135,19 @@
       {:else if d.kind === "video"}
         <!-- svelte-ignore a11y_media_has_caption -->
         <video src={fileSrc(d.media_path)} poster={fileSrc(d.thumb_path)} controls loop preload="metadata"></video>
+      {:else if d.kind === "audio"}
+        <div class="soundprev">
+          {#if d.thumb_path}<img src={fileSrc(d.thumb_path)} alt="" draggable="false" />{/if}
+          {#key d.id}
+            <audio src={fileSrc(d.media_path)} controls preload="metadata"></audio>
+          {/key}
+        </div>
       {:else}
         <button class="imgbtn" onclick={() => (store.viewerId = d.id)} title="Open viewer (Enter)">
           <img src={fileSrc(d.media_path)} alt="" draggable="false" />
         </button>
       {/if}
-      <span class="kind mono">{d.kind === "image" && d.ext ? d.ext.toUpperCase() : d.kind.toUpperCase()}{d.duration_ms ? ` · ${formatDuration(d.duration_ms)}` : ""}</span>
+      <span class="kind mono">{(d.kind === "image" || d.kind === "audio") && d.ext ? d.ext.toUpperCase() : d.kind.toUpperCase()}{d.duration_ms ? ` · ${formatDuration(d.duration_ms)}` : ""}</span>
     </div>
 
     <div class="pad">
@@ -217,7 +224,7 @@
           <label class="eyebrow lbl" for="body">Text</label>
           <textarea id="body" data-field="body" rows="8" bind:value={body} onblur={() => save("text_body", body)}></textarea>
         </section>
-      {:else}
+      {:else if d.kind !== "audio"}
         <section>
           <div class="lblrow">
             <span class="eyebrow lbl">Text found in meme</span>
@@ -264,8 +271,9 @@
       <section>
         <div class="eyebrow lbl">Details</div>
         <dl class="meta">
-          <dt>Type</dt><dd>{d.kind}{d.ext ? ` · .${d.ext}` : ""}</dd>
-          {#if d.width}<dt>Size</dt><dd>{d.width}×{d.height}{d.size ? ` · ${formatBytes(d.size)}` : ""}</dd>{/if}
+          <dt>Type</dt><dd>{d.kind === "audio" ? "sound" : d.kind}{d.ext ? ` · .${d.ext}` : ""}</dd>
+          {#if d.width}<dt>Size</dt><dd>{d.width}×{d.height}{d.size ? ` · ${formatBytes(d.size)}` : ""}</dd>
+          {:else if d.kind === "audio" && d.size}<dt>Size</dt><dd>{formatBytes(d.size)}</dd>{/if}
           {#if d.duration_ms}<dt>Length</dt><dd>{formatDuration(d.duration_ms)}</dd>{/if}
           {#if d.source_name}<dt>Original</dt><dd class="selectable ellipsis" title={d.source_name}>{d.source_name}</dd>{/if}
           <dt>Added</dt><dd>{fmtDate(d.added_at)}</dd>
@@ -293,8 +301,10 @@
           <div><span class="mono">{s.gifs.toLocaleString()}</span>GIFs</div>
           <div><span class="mono">{s.videos.toLocaleString()}</span>videos</div>
           <div><span class="mono">{s.texts.toLocaleString()}</span>text</div>
+          <!-- Six boxes: once there are sounds they take the place of "untagged" (Tidy up has it). -->
+          {#if s.sounds}<div><span class="mono">{s.sounds.toLocaleString()}</span>sounds</div>{/if}
           <div><span class="mono">{s.favorites.toLocaleString()}</span>favorites</div>
-          <div><span class="mono">{s.untagged.toLocaleString()}</span>untagged</div>
+          {#if !s.sounds}<div><span class="mono">{s.untagged.toLocaleString()}</span>untagged</div>{/if}
         </div>
         <div class="synced">
           <div class="synced-row"><span>On Discord</span><span class="mono">{s.on_discord.toLocaleString()} / {s.items.toLocaleString()}</span></div>
@@ -367,6 +377,19 @@
     max-width: 100%;
     max-height: 360px;
     display: block;
+  }
+  .soundprev {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    background: #000;
+  }
+  .soundprev img {
+    width: 100%;
+  }
+  .soundprev audio {
+    width: 100%;
+    height: 40px;
   }
   .imgbtn {
     padding: 0;

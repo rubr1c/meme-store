@@ -62,7 +62,7 @@ const READERS: usize = 2;
 
 const SUMMARY_COLS: &str = "i.id, i.kind, i.hash, i.ext, i.width, i.height, i.duration_ms, i.title, i.source_name,
     i.favorite, i.has_thumb, substr(i.text_body, 1, 280),
-    EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = i.id), i.size";
+    EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = i.id), i.size, i.pinned_at IS NOT NULL";
 
 impl Library {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
@@ -219,7 +219,10 @@ impl Library {
                     tx.execute("INSERT INTO item_folders(item_id, folder_id, added_at) VALUES (?1, ?2, ?3)", params![id, folder, now])?;
                 }
                 jobs::enqueue(&tx, jobs::THUMB, Some(id), serde_json::Value::Null)?;
-                jobs::enqueue(&tx, jobs::OCR, Some(id), serde_json::Value::Null)?;
+                // A sound has no picture to read text from.
+                if stored.kind != Kind::Audio {
+                    jobs::enqueue(&tx, jobs::OCR, Some(id), serde_json::Value::Null)?;
+                }
                 (id, true, stored.kind)
             }
         };
@@ -396,6 +399,7 @@ impl Library {
             text_preview: r.get(11)?,
             on_discord: r.get(12)?,
             size: r.get(13)?,
+            pinned: r.get(14)?,
         })
     }
 
@@ -412,11 +416,12 @@ impl Library {
                     Ok((
                         self.summary_from_row(r)?,
                         r.get::<_, Option<String>>(2)?,
-                        r.get::<_, i64>(13)?, // i.size, the last summary column
-                        r.get::<_, String>(14)?,
+                        r.get::<_, i64>(13)?, // i.size, a summary column
+                        // After the summary's 15 columns:
                         r.get::<_, String>(15)?,
-                        r.get::<_, i64>(16)?,
+                        r.get::<_, String>(16)?,
                         r.get::<_, i64>(17)?,
+                        r.get::<_, i64>(18)?,
                     ))
                 },
             )
@@ -507,7 +512,9 @@ impl Library {
                     COALESCE(SUM(EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = items.id)), 0),
                     COALESCE(SUM(size), 0),
                     (SELECT COUNT(*) FROM items WHERE deleted_at IS NOT NULL),
-                    COALESCE(SUM(kind != 'text' AND NOT EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = items.id)), 0)
+                    COALESCE(SUM(kind != 'text' AND NOT EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = items.id)), 0),
+                    COALESCE(SUM(kind = 'audio'), 0),
+                    COALESCE(SUM(pinned_at IS NOT NULL), 0)
              FROM items WHERE deleted_at IS NULL",
             [],
             |r| {
@@ -522,6 +529,8 @@ impl Library {
                     unfiled: r.get(7)?,
                     on_discord: r.get(8)?,
                     not_on_discord: r.get(11)?,
+                    sounds: r.get(12)?,
+                    pinned: r.get(13)?,
                     bytes: r.get(9)?,
                     trashed: r.get(10)?,
                 })
@@ -571,6 +580,26 @@ impl Library {
         Ok(self
             .search(&SearchRequest { query: "is:recent".into(), limit: Some(limit), sort: search::Sort::Frecent, ..Default::default() })?
             .items)
+    }
+
+    /// Pin memes to the top of the quick picker, or take them off. Pins keep the order they
+    /// were made in; pinning one that is pinned already leaves it where it is.
+    pub fn set_pinned(&self, ids: &[i64], pinned: bool) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let now = now_ms();
+            let mut st = tx.prepare_cached(if pinned {
+                "UPDATE items SET pinned_at = ?2 WHERE id = ?1 AND pinned_at IS NULL"
+            } else {
+                "UPDATE items SET pinned_at = NULL WHERE id = ?1 AND ?2 IS NOT NULL"
+            })?;
+            for (n, id) in ids.iter().enumerate() {
+                st.execute(params![id, now + n as i64])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn set_favorite(&self, ids: &[i64], favorite: bool) -> Result<()> {
@@ -799,8 +828,8 @@ impl Library {
             }
             if replace {
                 tx.execute(
-                    "UPDATE items SET (created_at, added_at, last_used_at, use_count) =
-                       (SELECT created_at, added_at, last_used_at, use_count FROM items WHERE id = ?2) WHERE id = ?1",
+                    "UPDATE items SET (created_at, added_at, last_used_at, use_count, pinned_at) =
+                       (SELECT created_at, added_at, last_used_at, use_count, pinned_at FROM items WHERE id = ?2) WHERE id = ?1",
                     params![to, from],
                 )?;
             }
@@ -873,8 +902,16 @@ impl Library {
         }))
     }
 
+    /// A "video" that turned out to hold only sound becomes a sound.
+    pub fn set_kind(&self, id: i64, kind: Kind) -> Result<()> {
+        self.conn().execute("UPDATE items SET kind = ?2 WHERE id = ?1", params![id, kind.as_str()])?;
+        Ok(())
+    }
+
     /// Store what making the thumbnail found out, in one write.
-    pub fn set_thumb_info(&self, id: i64, width: Option<i64>, height: Option<i64>, duration_ms: Option<i64>, phash: i64) -> Result<()> {
+    /// `phash` is None for sounds: their thumbnail is a drawing of the sound, not a picture
+    /// to compare (it would make every quiet clip a "duplicate" of the next).
+    pub fn set_thumb_info(&self, id: i64, width: Option<i64>, height: Option<i64>, duration_ms: Option<i64>, phash: Option<i64>) -> Result<()> {
         self.conn().execute(
             "UPDATE items SET has_thumb = 1, width = COALESCE(?2, width), height = COALESCE(?3, height),
              duration_ms = COALESCE(?4, duration_ms), phash = ?5 WHERE id = ?1",
@@ -1219,6 +1256,99 @@ mod tests {
             .collect()
     }
 
+    /// An MP3 as ffmpeg writes it: an ID3 tag, then sound.
+    fn mp3(n: u8) -> Vec<u8> {
+        let mut b = b"ID3\x04\x00\x00\x00\x00\x00\x00".to_vec();
+        b.extend([0xFF, 0xFB, 0x90, 0x64]);
+        b.extend(std::iter::repeat(n).take(600));
+        b
+    }
+
+    #[test]
+    fn sounds_are_memes_without_picture_text_or_duplicates() {
+        let (d, lib) = lib();
+        let file = d.path().join("vine boom.mp3");
+        std::fs::write(&file, mp3(1)).unwrap();
+        let boom = lib.add_file(&file, &AddOptions::default()).unwrap();
+        assert!(boom.created);
+        let png = d.path().join("pic.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR not really a picture").unwrap();
+        let pic = lib.add_file(&png, &AddOptions::default()).unwrap().item_id;
+        let text = lib.add_text("pasta", "words", None, &[]).unwrap();
+
+        let item = lib.get_item(boom.item_id).unwrap();
+        assert_eq!(item.summary.kind, Kind::Audio);
+        assert_eq!(item.summary.ext, "mp3");
+        assert_eq!(item.summary.source_name, "vine boom.mp3");
+        // A thumbnail (the waveform) is made; nothing is read from it.
+        let jobs = |id: i64| -> Vec<String> {
+            let conn = lib.conn();
+            let mut st = conn.prepare("SELECT kind FROM jobs WHERE item_id = ?1 ORDER BY kind").unwrap();
+            let kinds = st.query_map([id], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+            kinds
+        };
+        assert_eq!(jobs(boom.item_id), vec![jobs::THUMB]);
+        assert_eq!(jobs(pic), vec![jobs::OCR, jobs::THUMB]);
+
+        assert_eq!(q(&lib, "type:audio"), vec![boom.item_id]);
+        assert_eq!(q(&lib, "type:sound"), vec![boom.item_id]);
+        assert_eq!(q(&lib, "-type:sound"), vec![pic, text]);
+        assert_eq!(q(&lib, "boom"), vec![boom.item_id], "found by its name");
+        let stats = lib.stats().unwrap();
+        assert_eq!((stats.items, stats.sounds, stats.images, stats.texts), (3, 1, 1, 1));
+        assert_eq!(q(&lib, "is:nodiscord"), vec![boom.item_id, pic], "a sound is a file to keep on Discord too");
+
+        // The thumbnail job stores the length and no fingerprint, so the duplicate finder
+        // never pairs two sounds by their drawings.
+        lib.set_thumb_info(boom.item_id, None, None, Some(1500), None).unwrap();
+        let other = d.path().join("bruh.mp3");
+        std::fs::write(&other, mp3(2)).unwrap();
+        let bruh = lib.add_file(&other, &AddOptions::default()).unwrap().item_id;
+        lib.set_thumb_info(bruh, None, None, Some(1500), None).unwrap();
+        assert_eq!(lib.get_item(boom.item_id).unwrap().summary.duration_ms, Some(1500));
+        assert!(lib.duplicate_groups().unwrap().is_empty());
+
+        // A "video" found to hold only sound becomes one.
+        lib.set_kind(pic, Kind::Audio).unwrap();
+        assert_eq!(q(&lib, "type:sound"), vec![boom.item_id, pic, bruh]);
+    }
+
+    #[test]
+    fn pins_lead_in_the_order_they_were_made() {
+        let (_d, lib) = lib();
+        let a = lib.add_text("a", "one", None, &[]).unwrap();
+        let b = lib.add_text("b", "two", None, &[]).unwrap();
+        let c = lib.add_text("c", "three", None, &[]).unwrap();
+        let pinned = |lib: &Library| -> Vec<i64> {
+            lib.search(&SearchRequest { query: "is:pinned".into(), ..Default::default() }).unwrap().items.into_iter().map(|i| i.id).collect()
+        };
+        assert!(pinned(&lib).is_empty());
+
+        lib.set_pinned(&[c], true).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        lib.set_pinned(&[a, b], true).unwrap();
+        assert_eq!(pinned(&lib), vec![c, a, b]);
+        assert!(lib.get_item(a).unwrap().summary.pinned);
+        assert_eq!(lib.stats().unwrap().pinned, 3);
+
+        // Pinning again doesn't move it; unpinning takes it off; the rest keep their places.
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        lib.set_pinned(&[c], true).unwrap();
+        assert_eq!(pinned(&lib), vec![c, a, b]);
+        lib.set_pinned(&[a], false).unwrap();
+        assert_eq!(pinned(&lib), vec![c, b]);
+        assert!(!lib.get_item(a).unwrap().summary.pinned);
+        assert_eq!(q(&lib, "-is:pinned"), vec![a]);
+
+        // A pin is a change worth backing up; a trashed meme leaves the list.
+        let before: i64 = lib.conn().query_row("SELECT n FROM change_counter", [], |r| r.get(0)).unwrap();
+        lib.set_pinned(&[a], true).unwrap();
+        let after: i64 = lib.conn().query_row("SELECT n FROM change_counter", [], |r| r.get(0)).unwrap();
+        assert!(after > before);
+        lib.trash_items(&[c]).unwrap();
+        assert_eq!(pinned(&lib), vec![b, a]);
+    }
+
     #[test]
     fn search_text_tags_folders_and_ocr() {
         let (_d, lib) = lib();
@@ -1385,10 +1515,13 @@ mod tests {
         assert_eq!((c.summary.title.as_str(), c.note.as_str()), ("Funny", "from x.com"));
         assert!(!lib.is_trashed(a).unwrap());
         assert!(q(&lib, "is:recent").contains(&a) && !q(&lib, "is:recent").contains(&copy));
+        lib.set_pinned(&[a], true).unwrap();
+        assert_eq!(q(&lib, "is:pinned"), vec![a], "a copy beside the original is not pinned with it");
 
         // Saved over it: the edit takes its place and the original goes to the trash.
         let edit = lib.add_text("", "the edit", None, &[]).unwrap();
         lib.adopt_details(a, edit, true).unwrap();
+        assert_eq!(q(&lib, "is:pinned"), vec![edit], "the pin moves to what replaced it");
         assert!(lib.is_trashed(a).unwrap());
         let (added, used): (i64, i64) =
             lib.conn().query_row("SELECT added_at, use_count FROM items WHERE id = ?1", [edit], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();

@@ -45,6 +45,7 @@ pub fn add_text(
         MediaKind::Image => picture(src, layout, overlay, dst),
         MediaKind::Gif => gif(ff.context("ffmpeg is needed to put text on GIFs")?, src, layout, overlay, dst, &mut progress).map(|_| "gif"),
         MediaKind::Video => video(ff.context("ffmpeg is needed to put text on videos")?, src, layout, overlay, dst, &mut progress).map(|_| "mp4"),
+        MediaKind::Audio => Err(anyhow::anyhow!("a sound has no picture to write on")),
     };
     match &made {
         Ok(_) => progress(1.0),

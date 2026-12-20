@@ -7,7 +7,7 @@ type Item = {
   id: number; kind: string; ext: string; width: number | null; height: number | null; duration_ms: number | null;
   title: string; source_name: string; favorite: boolean; media_path: string | null; thumb_path: string | null;
   text_preview: string; on_discord: boolean; tags: { name: string; source: string }[]; folders: number[];
-  ocr_text: string | null; note: string; text_body: string; size: number;
+  ocr_text: string | null; note: string; text_body: string; size: number; pinned: boolean;
 };
 
 const A = "/mock/assets/";
@@ -61,6 +61,14 @@ let items: Item[] = [
     text_body: "What the heck did you just say about me, you little meme? I'll have you know I graduated top of my class.",
   },
 ];
+// Two sounds; one pinned, with the code meme, to the top of the quick picker.
+items.push(
+  { ...mk(8, "audio", "vine-boom.mp3", 2, ["boom"], null, []), width: null, height: null, duration_ms: 1600, thumb_path: A + "vine-boom.jpg", size: 10_028, on_discord: true },
+  { ...mk(9, "audio", "bruh.mp3", null, [], null, []), width: null, height: null, duration_ms: 900, thumb_path: A + "bruh.jpg", size: 5_868 },
+);
+/** Pinned memes, in the order they were pinned. */
+let pins: number[] = [8, 1];
+items.forEach((it) => (it.pinned = pins.includes(it.id)));
 items[0].favorite = true;
 items[0].folders.push(5); // one meme in two folders
 items[3].on_discord = true;
@@ -76,6 +84,7 @@ function mk(id: number, kind: string, file: string, folder: number | null, manua
     media_path: file ? A + file : null, thumb_path: kind === "image" || kind === "gif" ? A + file : null,
     text_preview: "", on_discord: false, folders: folder == null ? [] : [folder], ocr_text: ocr, note: "", text_body: "",
     size: kind === "text" ? 0 : 120_000,
+    pinned: false,
     tags: [...manual, ...auto].map((name) => ({ name, source: "manual" })),
   };
 }
@@ -103,8 +112,9 @@ function matches(it: Item, q: string): boolean {
   return q.split(/\s+/).filter(Boolean).every((t) => {
     if (t === "is:trash") return true;
     if (t.startsWith("tag:")) return it.tags.some((x) => x.name === t.slice(4));
-    if (t.startsWith("type:")) return it.kind === t.slice(5);
+    if (t.startsWith("type:")) return it.kind === (t.slice(5) === "sound" ? "audio" : t.slice(5));
     if (t === "is:fav") return it.favorite;
+    if (t === "is:pinned") return it.pinned;
     if (t === "is:recent") return usedAt.has(it.id);
     if (t === "is:untagged") return it.tags.length === 0;
     if (t === "is:nodiscord") return it.kind !== "text" && !it.on_discord;
@@ -145,6 +155,7 @@ mockIPC(
           stats: {
             items: live().length, images: live().filter((i) => i.kind === "image").length, gifs: live().filter((i) => i.kind === "gif").length,
             videos: live().filter((i) => i.kind === "video").length, texts: live().filter((i) => i.kind === "text").length,
+            sounds: live().filter((i) => i.kind === "audio").length, pinned: live().filter((i) => i.pinned).length,
             favorites: live().filter((i) => i.favorite).length,
             untagged: live().filter((i) => !i.tags.length).length, unfiled: live().filter((i) => !i.folders.length).length, on_discord: live().filter((i) => i.on_discord).length,
             not_on_discord: live().filter((i) => i.kind !== "text" && !i.on_discord).length, bytes: 1_234_567,
@@ -155,6 +166,7 @@ mockIPC(
         const r = args.req;
         let list = items.filter((i) => matches(i, r.query));
         if (/is:recent/.test(r.query)) list.sort((a, b) => (usedAt.get(b.id) ?? 0) - (usedAt.get(a.id) ?? 0));
+        if (/is:pinned/.test(r.query)) list.sort((a, b) => pins.indexOf(a.id) - pins.indexOf(b.id));
         if (r.folder_id != null) {
           const ok = descendants(r.folder_id);
           list = list.filter((i) => i.folders.some((f) => ok.includes(f)));
@@ -190,6 +202,23 @@ mockIPC(
       case "set_favorite":
         for (const it of items) if (args.ids.includes(it.id)) it.favorite = args.favorite;
         return null;
+      case "set_pinned":
+        pins = pins.filter((id) => args.pinned || !args.ids.includes(id));
+        if (args.pinned) pins.push(...args.ids.filter((id: number) => !pins.includes(id)));
+        for (const it of items) it.pinned = pins.includes(it.id);
+        return null;
+      case "save_sound": {
+        const src = items.find((i) => i.id === args.id)!;
+        if (src.kind !== "video") throw "only videos have a sound to save";
+        await new Promise((r) => setTimeout(r, 500));
+        const id = Math.max(...items.map((i) => i.id)) + 1;
+        items.push({
+          ...src, id, kind: "audio", ext: "mp3", source_name: src.source_name.replace(/\.\w+$/, "") + " (sound).mp3", width: null, height: null,
+          media_path: A + "vine-boom.mp3", thumb_path: A + "vine-boom.jpg", size: 10_028, on_discord: false, pinned: false, favorite: false,
+          folders: [...src.folders], tags: src.tags.map((t) => ({ ...t })),
+        });
+        return id;
+      }
       case "add_tags":
         for (const it of items)
           if (args.ids.includes(it.id))

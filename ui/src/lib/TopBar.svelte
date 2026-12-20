@@ -47,12 +47,12 @@
     { k: "tag:", hint: "a tag you added" },
     { k: "folder:", hint: "a folder (and its subfolders)" },
     { k: "type:", hint: "image, gif, video or text" },
-    { k: "is:", hint: "fav, untagged, local, synced, recent" },
+    { k: "is:", hint: "fav, pinned, untagged, local, synced, recent" },
     { k: "has:", hint: "ocr: text read from the picture" },
   ];
   const VALUES: Record<string, string[]> = {
-    type: ["image", "gif", "video", "text"],
-    is: ["fav", "untagged", "tagged", "local", "synced", "recent"],
+    type: ["image", "gif", "video", "text", "sound"],
+    is: ["fav", "pinned", "untagged", "tagged", "local", "synced", "recent"],
     has: ["ocr", "text"],
   };
 

@@ -103,6 +103,9 @@ pub struct Attachment {
     pub url: String,
     #[serde(default)]
     pub content_type: Option<String>,
+    /// Only voice messages have one (Discord's drawing of the recording).
+    #[serde(default)]
+    pub waveform: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

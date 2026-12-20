@@ -134,28 +134,41 @@ impl Ctx {
             Kind::Image => MediaKind::Image,
             Kind::Gif => MediaKind::Gif,
             Kind::Video => MediaKind::Video,
+            Kind::Audio => MediaKind::Audio,
             Kind::Text => return Ok(()),
         };
-        if kind == MediaKind::Video && self.ffmpeg.is_none() {
-            return Err(Failure::Permanent { error: "ffmpeg not found; install it to get video thumbnails".into() });
+        if matches!(kind, MediaKind::Video | MediaKind::Audio) && self.ffmpeg.is_none() {
+            return Err(Failure::Permanent { error: "ffmpeg not found; install it to get video thumbnails and to show sounds".into() });
         }
         let thumb = self.lib.storage.thumb_path(&hash);
         let ff = self.ffmpeg.clone();
         let thumb2 = thumb.clone();
-        let res = tokio::task::spawn_blocking(move || -> anyhow::Result<(u32, u32, Option<i64>, i64)> {
+        let res = tokio::task::spawn_blocking(move || -> anyhow::Result<(MediaKind, u32, u32, Option<i64>, Option<i64>)> {
             let media = std::path::PathBuf::from(media);
+            let kind = match (kind, ff.as_ref()) {
+                (MediaKind::Video, Some(ff)) if only_sound(ff, &media) => MediaKind::Audio,
+                _ => kind,
+            };
             let (w, h) = meme_media::make_thumbnail(ff.as_ref(), &media, kind, &thumb2)?;
             let duration = match (kind, ff.as_ref()) {
                 (MediaKind::Video, Some(ff)) => meme_media::probe_video(ff, &media).ok().and_then(|i| i.duration_ms),
+                (MediaKind::Audio, Some(ff)) => meme_media::sound::duration_ms(ff, &media),
                 _ => None,
             };
-            let phash = meme_media::perceptual_hash(&meme_media::open_image(&thumb2)?);
-            Ok((w, h, duration, phash))
+            // A sound's thumbnail is a drawing of it, not a picture to find duplicates by.
+            let phash = match kind {
+                MediaKind::Audio => None,
+                _ => Some(meme_media::perceptual_hash(&meme_media::open_image(&thumb2)?)),
+            };
+            Ok((kind, w, h, duration, phash))
         })
         .await
         .map_err(|e| Failure::Retry { error: e.to_string(), after_ms: None })?;
 
-        let (w, h, duration, phash) = res.map_err(|e| Failure::Retry { error: format!("{e:#}"), after_ms: None })?;
+        let (found, w, h, duration, phash) = res.map_err(|e| Failure::Retry { error: format!("{e:#}"), after_ms: None })?;
+        if found == MediaKind::Audio && item.kind != Kind::Audio {
+            self.lib.set_kind(id, Kind::Audio).map_err(|e| Failure::Retry { error: format!("{e:#}"), after_ms: None })?;
+        }
         let dims = |v: u32| if v > 0 { Some(v as i64) } else { None };
         let _ = thumb;
         self.lib
@@ -164,6 +177,11 @@ impl Ctx {
         emit_item_updated(&self.app, &self.lib, id);
         Ok(())
     }
+}
+
+/// An MP4 or WebM with no picture in it, only sound (a song page, a recording): a sound.
+fn only_sound(ff: &Ffmpeg, media: &std::path::Path) -> bool {
+    meme_media::probe_video(ff, media).is_ok_and(|i| i.width.is_none()) && meme_media::edit::has_audio(ff, media).unwrap_or(false)
 }
 
 impl Ctx {
@@ -178,6 +196,9 @@ impl Ctx {
         };
         let Some(media) = item.media_path.clone() else { return Ok(()) };
         let kind = item.kind;
+        if kind == Kind::Audio {
+            return Ok(()); // nothing to read on a sound
+        }
         let ff = self.ffmpeg.clone();
         let tmp_dir = self.lib.storage.tmp_path("");
         let duration = item.duration_ms;
@@ -504,6 +525,51 @@ fn max_attempts(kind: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Real sound files of every usual kind are taken as sounds (and a video stays a video);
+    /// an MP4 with only sound in it is found out by the thumbnail job.
+    #[test]
+    fn sound_files_are_recognised() {
+        let Some(ff) = Ffmpeg::locate(None) else {
+            eprintln!("ffmpeg not found: skipped");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let make = |name: &str, args: &[&str]| {
+            let path = dir.path().join(name);
+            let made = std::process::Command::new(&ff.ffmpeg)
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=330:duration=1"])
+                .args(args)
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(made.success(), "{name}");
+            path
+        };
+        for (name, args, ext) in [
+            ("a.mp3", &[][..], "mp3"),
+            ("low.mp3", &["-ar", "22050", "-b:a", "32k", "-id3v2_version", "0", "-write_xing", "0"][..], "mp3"),
+            ("a.ogg", &["-c:a", "libvorbis"][..], "ogg"),
+            ("a.opus", &["-c:a", "libopus"][..], "opus"),
+            ("voice.ogg", &["-c:a", "libopus"][..], "opus"),
+            ("a.wav", &[][..], "wav"),
+            ("a.flac", &[][..], "flac"),
+            ("a.m4a", &[][..], "m4a"),
+            ("a.aac", &[][..], "aac"),
+        ] {
+            let path = make(name, args);
+            let found = meme_core::storage::detect_path(&path);
+            assert_eq!(found.map(|f| f.0), Some(Kind::Audio), "{name}: {found:?}");
+            assert_eq!(found.unwrap().1, ext, "{name}");
+            assert!(!only_sound(&ff, &path) || found.unwrap().0 == Kind::Audio);
+        }
+        // Sound alone in an MP4 looks like a video by its first bytes.
+        let bare = make("song.mp4", &["-c:a", "aac", "-f", "mp4"]);
+        assert_eq!(meme_core::storage::detect_path(&bare).map(|f| f.0), Some(Kind::Video));
+        assert!(only_sound(&ff, &bare));
+        let video = make("clip.mp4", &["-f", "lavfi", "-i", "testsrc=duration=1:size=160x120:rate=10", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"]);
+        assert!(!only_sound(&ff, &video));
+    }
 
     /// A video that arrived whole (an X post, a direct link) is cut to the asked part; a
     /// picture beside it is left alone.

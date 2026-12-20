@@ -7,6 +7,8 @@ pub enum Kind {
     Gif,
     Video,
     Text,
+    /// A sound (mp3, ogg, wav…).
+    Audio,
 }
 
 impl Kind {
@@ -16,6 +18,7 @@ impl Kind {
             Kind::Gif => "gif",
             Kind::Video => "video",
             Kind::Text => "text",
+            Kind::Audio => "audio",
         }
     }
 
@@ -25,6 +28,7 @@ impl Kind {
             "gif" => Some(Kind::Gif),
             "video" | "vid" => Some(Kind::Video),
             "text" | "txt" => Some(Kind::Text),
+            "audio" | "sound" | "sounds" => Some(Kind::Audio),
             _ => None,
         }
     }
@@ -52,6 +56,8 @@ pub struct ItemSummary {
     pub on_discord: bool,
     /// File size in bytes (0 for text memes).
     pub size: i64,
+    /// Pinned to the top of the quick picker.
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -163,6 +169,11 @@ pub struct LibraryStats {
     pub gifs: i64,
     pub videos: i64,
     pub texts: i64,
+    #[serde(default)]
+    pub sounds: i64,
+    /// Memes pinned to the top of the quick picker.
+    #[serde(default)]
+    pub pinned: i64,
     pub favorites: i64,
     pub untagged: i64,
     pub unfiled: i64,

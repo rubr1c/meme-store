@@ -122,7 +122,9 @@ pub fn scan(lib: &Library, w: &WatchFolder) -> (usize, i64) {
         if at <= w.since || at > cutoff {
             continue;
         }
-        if meme_core::storage::detect_path(&path).is_none() {
+        // Pictures, GIFs and videos. Not sounds: a watched folder such as Downloads also gets
+        // music, which is not a meme. Sounds are added by hand, by link or from Discord.
+        if matches!(meme_core::storage::detect_path(&path), None | Some((meme_core::Kind::Audio, _))) {
             continue;
         }
         match lib.add_file(&path, &AddOptions { folder_id: w.folder_id, ..Default::default() }) {

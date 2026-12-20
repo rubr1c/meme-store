@@ -427,6 +427,7 @@ async fn page(lib: &Library, client: &Client, key: &str, ids: &[i64], at: usize)
             Kind::Text => (format!("{head}\n>>> {}", clip(&text, 1500)), json!([]), true),
             Kind::Image | Kind::Gif => (head, json!([{ "image": { "url": text } }]), true),
             Kind::Video => (format!("{head}\n[video]({text})"), json!([]), true),
+            Kind::Audio => (format!("{head}\n[sound]({text})"), json!([]), true),
         },
     };
     let button = |label: &str, act: &str, style: u8, disabled: bool| {
@@ -476,6 +477,7 @@ fn label(i: &ItemSummary, ocr: Option<&String>) -> String {
         Kind::Gif => "🎞️",
         Kind::Video => "🎬",
         Kind::Text => "📝",
+        Kind::Audio => "🔊",
     };
     let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let words = if i.kind == Kind::Text { squash(&i.text_preview) } else { ocr.map(|s| squash(s)).unwrap_or_default() };

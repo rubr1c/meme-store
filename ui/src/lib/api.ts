@@ -1,6 +1,6 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 
-export type Kind = "image" | "gif" | "video" | "text";
+export type Kind = "image" | "gif" | "video" | "text" | "audio";
 export type Sort = "auto" | "newest" | "oldest" | "posted_newest" | "posted_oldest" | "title" | "largest" | "random" | "most_used" | "frecent";
 
 export interface ItemSummary {
@@ -19,6 +19,8 @@ export interface ItemSummary {
   on_discord: boolean;
   /** File size in bytes. */
   size: number;
+  /** Pinned to the top of the quick picker. */
+  pinned: boolean;
 }
 
 /** A GIF from the picker's GIF search. Not a meme: it has no item, folders or tags. */
@@ -71,6 +73,9 @@ export interface LibraryStats {
   favorites: number; untagged: number; unfiled: number; on_discord: number; bytes: number;
   /** Memes with a file (not text memes) that have no copy on Discord. */
   not_on_discord: number;
+  sounds: number;
+  /** Memes pinned to the top of the quick picker. */
+  pinned: number;
   /** In the trash (not counted in the others). */
   trashed: number;
 }
@@ -139,6 +144,10 @@ export const api = {
   getItem: (id: number) => invoke<ItemDetail>("get_item", { id }),
   updateItem: (id: number, patch: ItemPatch) => invoke<void>("update_item", { id, patch }),
   setFavorite: (ids: number[], favorite: boolean) => invoke<void>("set_favorite", { ids, favorite }),
+  /** Pin memes to the top of the quick picker, or take them off it. */
+  setPinned: (ids: number[], pinned: boolean) => invoke<void>("set_pinned", { ids, pinned }),
+  /** Save a video's sound as a new meme (an MP3); resolves to its id. */
+  saveSound: (id: number) => invoke<number>("save_sound", { id }),
   addTags: (ids: number[], tags: string[]) => invoke<void>("add_tags", { ids, tags }),
   removeTags: (ids: number[], tags: string[]) => invoke<void>("remove_tags", { ids, tags }),
   moveItems: (ids: number[], fromFolderId: number | null, folderId: number | null) =>

@@ -149,7 +149,7 @@ pub fn picker_recent(state: State<'_, AppState>) -> CmdResult<Vec<meme_core::mod
 /// Copy the meme: its Discord link (`mode` "link"; the file if there's no link yet), the file
 /// itself ("file") or a picture of it ("picture": for apps that don't take files; a video's
 /// thumbnail frame). "gif" sends a video as a GIF. GIFs go in the format the app you came from plays (see `gif_format`).
-/// Text memes copy their text. Then close the picker and, if enabled, paste into the app that
+/// Text memes copy their text, sounds always go as the file. Then close the picker and, if enabled, paste into the app that
 /// was in front. Returns what was copied: "link", "file", "mp4", "picture" or "text".
 #[tauri::command]
 pub async fn picker_pick(app: AppHandle, state: State<'_, AppState>, id: i64, mode: String) -> CmdResult<String> {
@@ -159,6 +159,11 @@ pub async fn picker_pick(app: AppHandle, state: State<'_, AppState>, id: i64, mo
     let copied = if item.summary.kind == Kind::Text {
         crate::clipboard::set_text(&item.text_body)?;
         "text"
+    } else if item.summary.kind == Kind::Audio {
+        // Always the file, under its own name: chat apps play a sound file, and show a link
+        // to one as plain text.
+        crate::clipboard::set_files(&[crate::commands::named_sound(&state.lib, id)?])?;
+        "file"
     } else if let (true, format @ (GifFormat::Mp4 | GifFormat::WhatsApp)) = (as_gif, gif_format(target, &mode)) {
         let mp4 = crate::gifs::meme_as_mp4(&state, id).await?;
         let file = if format == GifFormat::WhatsApp { crate::gifs::for_whatsapp(&state.lib, &mp4)? } else { mp4 };

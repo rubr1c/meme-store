@@ -15,6 +15,7 @@
     { q: "type:video", label: "Videos" },
     { q: "type:image", label: "Pictures" },
     { q: "type:text", label: "Text" },
+    { q: "type:audio", label: "Sounds" },
     { q: FIND, label: "Find GIFs" },
   ];
   /** Tab / Shift+Tab switches; the choice is kept for next time. */
@@ -23,6 +24,10 @@
   let query = $state("");
   let items = $state<ItemSummary[]>([]);
   let recentCount = $state(0);
+  /** How many at the start of the list are pins (as the list was loaded). */
+  let pinnedCount = $state(0);
+  /** The sound being played, if any (Ctrl+Space, or the preview's player). */
+  let player: HTMLAudioElement | undefined = $state();
   let sel = $state(0);
   let busy = $state(false);
   let makingGif = $state(false);
@@ -112,8 +117,35 @@
     input?.focus();
   }
 
+  /** Pin the meme to the top of the picker, or unpin it. The list shown doesn't reorder: the
+   *  meme is at the top (or gone from there) the next time the picker opens. */
+  async function pin(it: ItemSummary | undefined) {
+    if (!it) return;
+    const on = !it.pinned;
+    const set = (v: boolean) => (items = items.map((x) => (x.id === it.id ? { ...x, pinned: v } : x)));
+    set(on);
+    try {
+      await api.setPinned([it.id], on);
+      error = "";
+    } catch (e) {
+      set(!on);
+      error = String(e);
+    }
+    input?.focus();
+  }
+
+  /** Play the selected sound, or stop it. */
+  function playSound() {
+    if (!player) return;
+    if (player.paused) {
+      player.currentTime = 0;
+      player.play().catch(() => {});
+    } else player.pause();
+  }
+
   /** Nothing keeps playing (or stays in memory) while the picker is closed. */
   function closed() {
+    player?.pause();
     if (!finding) return;
     seq++;
     clearTimeout(timer);
@@ -135,7 +167,7 @@
 
   /** What Enter pastes for a GIF. */
   const GIF_AS: Record<PickerTarget, string> = { chat: "GIF (as MP4)", discord: "link", other: "GIF", unknown: "link" };
-  let enterHint = $derived(finding || current?.kind === "gif" ? GIF_AS[target] : "link");
+  let enterHint = $derived(finding || current?.kind === "gif" ? GIF_AS[target] : current?.kind === "audio" ? "sound file" : current?.kind === "text" ? "text" : "link");
 
   // ------------------------------------------------------------ memes
   async function load() {
@@ -145,20 +177,25 @@
     const f = FILTERS[filter].q;
     try {
       if (!q) {
-        // Nothing typed: the memes you use often and lately, then the newest.
-        const [recent, newest] = await Promise.all([
+        // Nothing typed: your pins, then the memes you use often and lately, then the newest.
+        const [pins, used, newest] = await Promise.all([
+          api.search({ query: `is:pinned ${f}`, folder_id: null, sort: "auto", offset: 0, limit: LIMIT }).then((r) => r.items),
           api.search({ query: `is:recent ${f}`, folder_id: null, sort: "frecent", offset: 0, limit: 40 }).then((r) => r.items),
           api.search({ query: f, folder_id: null, sort: "newest", offset: 0, limit: LIMIT }),
         ]);
         if (my !== seq) return;
-        const seen = new Set(recent.map((i) => i.id));
-        items = [...recent, ...newest.items.filter((i) => !seen.has(i.id))].slice(0, LIMIT);
+        const seen = new Set(pins.map((i) => i.id));
+        const recent = used.filter((i) => !seen.has(i.id));
+        for (const i of recent) seen.add(i.id);
+        // Pins are never cut off; the rest fills up to the usual length.
+        items = [...pins, ...[...recent, ...newest.items.filter((i) => !seen.has(i.id))].slice(0, Math.max(COLS * 2, LIMIT - pins.length))];
+        pinnedCount = pins.length;
         recentCount = recent.length;
       } else {
         const r = await api.search({ query: `${q} ${f}`, folder_id: null, sort: "auto", offset: 0, limit: LIMIT });
         if (my !== seq) return;
         items = r.items;
-        recentCount = 0;
+        pinnedCount = recentCount = 0;
       }
       sel = 0;
       error = "";
@@ -244,15 +281,16 @@
     } else if (finding && e.ctrlKey && e.key.toLowerCase() === "f") {
       e.preventDefault();
       star(currentGif);
-    } else if (finding && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+    } else if (!finding && e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "p") {
+      e.preventDefault();
+      pin(current);
+    } else if (!finding && e.ctrlKey && !e.shiftKey && e.code === "Space" && current?.kind === "audio") {
+      e.preventDefault();
+      playSound();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      // By where the tiles are: sections (pins, recent) end in rows that are not full.
       e.preventDefault();
       moveRow(e.key === "ArrowDown");
-    } else if (e.key === "ArrowDown") {
-      e.preventDefault();
-      move(COLS);
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      move(-COLS);
     } else if (e.key === "ArrowRight" && (input?.selectionStart ?? 0) >= query.length) {
       e.preventDefault();
       move(1);
@@ -369,23 +407,31 @@
     {/if}
    {:else}
     {#each items as it, i (it.id)}
-      {#if i === 0 && recentCount}<div class="label">Recent first</div>{/if}
-      <button
-        class="tile"
-        class:sel={i === sel}
-        onpointermove={() => (sel = i)}
-        onclick={(e) => pick(i, modeOf(e))}
-        title={displayName(it)}
-      >
-        {#if it.kind === "text"}
-          <span class="text">{it.text_preview || it.title}</span>
-        {:else}
-          <img src={fileSrc(it.thumb_path ?? it.media_path)} alt="" loading="lazy" draggable="false" />
-        {/if}
-        {#if it.kind === "video"}<span class="badge"><Icon name="video" size={11} />{formatDuration(it.duration_ms)}</span>{/if}
-        {#if it.kind === "gif"}<span class="badge">GIF</span>{/if}
-        {#if it.on_discord}<span class="dc" title="On Discord: Enter copies the link"><Icon name="link" size={11} /></span>{/if}
-      </button>
+      {#if pinnedCount}
+        {#if i === 0}<div class="label">Pinned</div>{/if}
+        {#if i === pinnedCount}<div class="label">{recentCount ? "Recent first" : "Newest"}</div>{/if}
+      {:else if i === 0 && recentCount}
+        <div class="label">Recent first</div>
+      {/if}
+      <div class="tile" class:sel={i === sel} role="presentation" onpointermove={() => (sel = i)}>
+        <button class="hit" onclick={(e) => pick(i, modeOf(e))} title={displayName(it)} aria-label={displayName(it)}>
+          {#if it.kind === "text"}
+            <span class="text">{it.text_preview || it.title}</span>
+          {:else if it.kind === "audio" && !it.thumb_path}
+            <span class="nowave"><Icon name="volume" size={26} /></span>
+          {:else}
+            <img src={fileSrc(it.thumb_path ?? it.media_path)} alt="" loading="lazy" draggable="false" />
+          {/if}
+          {#if it.kind === "audio"}<span class="sname">{displayName(it)}</span>{/if}
+          {#if it.kind === "video"}<span class="badge"><Icon name="video" size={11} />{formatDuration(it.duration_ms)}</span>{/if}
+          {#if it.kind === "audio"}<span class="badge"><Icon name="volume" size={11} />{formatDuration(it.duration_ms)}</span>{/if}
+          {#if it.kind === "gif"}<span class="badge">GIF</span>{/if}
+          {#if it.on_discord && it.kind !== "audio"}<span class="dc" title="On Discord: Enter copies the link"><Icon name="link" size={11} /></span>{/if}
+        </button>
+        <button class="star" class:on={it.pinned} onclick={() => pin(it)} title={it.pinned ? "Unpin (Ctrl+P)" : "Pin to the top (Ctrl+P)"} aria-label="Pin" aria-pressed={it.pinned}>
+          <Icon name="pin" size={13} fill={it.pinned} />
+        </button>
+      </div>
     {:else}
       <p class="empty">{query.trim() || filter ? "No memes match" : "No memes yet"}</p>
     {/each}
@@ -410,6 +456,14 @@
         {:else if current.kind === "video"}
           <!-- svelte-ignore a11y_media_has_caption -->
           <video src={fileSrc(current.media_path)} poster={fileSrc(current.thumb_path)} autoplay muted loop playsinline></video>
+        {:else if current.kind === "audio"}
+          <!-- Not played by itself: moving over tiles would make noise. -->
+          <div class="psound">
+            {#if current.thumb_path}<img src={fileSrc(current.thumb_path)} alt="" draggable="false" />{/if}
+            {#key current.id}
+              <audio bind:this={player} src={fileSrc(current.media_path)} controls preload="metadata"></audio>
+            {/key}
+          </div>
         {:else}
           <img src={fileSrc(current.media_path ?? current.thumb_path)} alt="" draggable="false" />
         {/if}
@@ -417,7 +471,8 @@
       <div class="pname" title={displayName(current)}>{displayName(current)}</div>
       <div class="pmeta">
         {#if current.width}{current.width}×{current.height}{/if}
-        {#if current.kind === "video"} · {formatDuration(current.duration_ms)}{/if}
+        {#if current.kind === "video" || current.kind === "audio"}{current.kind === "audio" ? "sound" : ""} · {formatDuration(current.duration_ms)}{/if}
+        {#if current.pinned} · pinned{/if}
         {#if current.on_discord} · on Discord{/if}
       </div>
     {/if}
@@ -431,10 +486,14 @@
       <span>Making the GIF…</span>
     {:else}
       <span><kbd>Enter</kbd> {enterHint}</span>
-      <span><kbd>Shift</kbd>+<kbd>Enter</kbd> file</span>
-      <span><kbd>Alt</kbd>+<kbd>Enter</kbd> picture</span>
+      {#if current?.kind === "audio"}
+        <span><kbd>Ctrl</kbd>+<kbd>Space</kbd> play</span>
+      {:else if current?.kind !== "text"}
+        <span><kbd>Shift</kbd>+<kbd>Enter</kbd> file</span>
+        <span><kbd>Alt</kbd>+<kbd>Enter</kbd> picture</span>
+      {/if}
       {#if current?.kind === "video"}<span><kbd>Ctrl</kbd>+<kbd>Enter</kbd> as a GIF</span>{/if}
-      {#if finding}<span><kbd>Ctrl</kbd>+<kbd>F</kbd> favorite</span>{/if}
+      {#if finding}<span><kbd>Ctrl</kbd>+<kbd>F</kbd> favorite</span>{:else if current}<span><kbd>Ctrl</kbd>+<kbd>P</kbd> {current.pinned ? "unpin" : "pin"}</span>{/if}
       <span><kbd>Esc</kbd> close</span>
     {/if}
     <span class="grow"></span>
@@ -641,6 +700,46 @@
     height: 100%;
     white-space: pre-wrap;
     word-break: break-word;
+  }
+  .nowave {
+    display: grid;
+    place-items: center;
+    height: 100%;
+    color: var(--text-3);
+  }
+  /* A sound is known by its name, not by its waveform. */
+  .sname {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    padding: 4px 30px 8px 6px;
+    font-size: 11px;
+    line-height: 1.25;
+    text-align: left;
+    color: var(--text);
+    background: linear-gradient(rgba(0, 0, 0, 0.8), transparent);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+  }
+  .psound {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .psound img {
+    width: 100%;
+    border-radius: var(--radius-sm);
+    background: #000;
+  }
+  .psound audio {
+    width: 100%;
+    height: 36px;
   }
   .badge,
   .dc {
