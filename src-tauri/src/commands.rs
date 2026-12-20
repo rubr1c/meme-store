@@ -257,15 +257,44 @@ fn start_import(app: AppHandle, state: &AppState, paths: Vec<String>, folder_id:
 /// Queue a download for every link in `text` (X posts, picture/video links, video sites).
 /// Returns how many were queued; links already downloading are skipped.
 #[tauri::command]
-pub async fn import_links(state: State<'_, AppState>, text: String, folder_id: Option<i64>, tags: Vec<String>) -> CmdResult<usize> {
+pub async fn import_links(
+    state: State<'_, AppState>,
+    text: String,
+    folder_id: Option<i64>,
+    tags: Vec<String>,
+    clip: Option<LinkClip>,
+) -> CmdResult<usize> {
     let links = meme_fetch::find_links(&text);
     if links.is_empty() {
         return Err(CmdError("no link found: paste a link like https://x.com/someone/status/123".into()));
     }
-    queue_links(&state, &links, folder_id, &tags)
+    let part = match clip {
+        Some(c) => {
+            if c.end_ms.is_some_and(|e| e <= c.start_ms.unwrap_or(0)) {
+                return Err(CmdError("the end has to be after the start".into()));
+            }
+            meme_fetch::Part::new(c.start_ms, c.end_ms)
+        }
+        None => None,
+    };
+    if part.is_some() && state.ffmpeg.is_none() {
+        return Err(CmdError("ffmpeg is needed to download only a part of a video".into()));
+    }
+    queue_links_part(&state, &links, folder_id, &tags, part)
+}
+
+/// The part of the video to keep, from "From a link…" (either end may be left open).
+#[derive(serde::Deserialize)]
+pub struct LinkClip {
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
 }
 
 fn queue_links(state: &AppState, links: &[String], folder_id: Option<i64>, tags: &[String]) -> CmdResult<usize> {
+    queue_links_part(state, links, folder_id, tags, None)
+}
+
+fn queue_links_part(state: &AppState, links: &[String], folder_id: Option<i64>, tags: &[String], part: Option<meme_fetch::Part>) -> CmdResult<usize> {
     let mut n = 0;
     {
         let conn = state.lib.conn();
@@ -273,7 +302,11 @@ fn queue_links(state: &AppState, links: &[String], folder_id: Option<i64>, tags:
             if jobs::has_pending_url(&conn, jobs::FETCH, url)? {
                 continue;
             }
-            jobs::enqueue(&conn, jobs::FETCH, None, serde_json::json!({ "url": url, "folder_id": folder_id, "tags": tags }))?;
+            let mut payload = serde_json::json!({ "url": url, "folder_id": folder_id, "tags": tags });
+            if let Some(p) = part {
+                payload["clip"] = serde_json::json!({ "start_ms": p.start_ms, "end_ms": p.end_ms });
+            }
+            jobs::enqueue(&conn, jobs::FETCH, None, payload)?;
             n += 1;
         }
     }
@@ -538,11 +571,60 @@ pub struct DiscordCopy {
     pub limit_mb: u64,
 }
 
+/// A copy of a meme's file that is at most `limit` bytes (see `meme_media::shrink`), made once
+/// and kept in `cache/discord`. Used by "Copy for Discord" and by vault uploads of memes over
+/// the upload limit.
+pub async fn small_copy(lib: &meme_core::Library, ffmpeg: Option<meme_media::Ffmpeg>, id: i64, limit: u64) -> anyhow::Result<std::path::PathBuf> {
+    use anyhow::Context;
+    let item = lib.get_item(id)?;
+    let (path, kind) = lib.media_path(id)?.context("this meme's file is missing")?;
+    let media_kind = match kind {
+        Kind::Video => meme_media::MediaKind::Video,
+        Kind::Gif => meme_media::MediaKind::Gif,
+        Kind::Image => meme_media::MediaKind::Image,
+        Kind::Text => anyhow::bail!("text memes have no file"),
+    };
+    let limit_mb = limit / 1_048_576;
+    let hash = item.hash.clone().unwrap_or_default();
+    let dir = lib.storage.root().join("cache").join("discord").join(format!("{}-{limit_mb}mb", &hash[..hash.len().min(16)]));
+    // A copy made before is reused.
+    let cached = std::fs::read_dir(&dir).ok().and_then(|rd| {
+        rd.flatten().map(|e| e.path()).find(|p| p.is_file() && std::fs::metadata(p).map(|m| m.len() > 0 && m.len() <= limit).unwrap_or(false))
+    });
+    if let Some(p) = cached {
+        return Ok(p);
+    }
+    let name = if item.summary.title.trim().is_empty() { item.summary.source_name.clone() } else { item.summary.title.clone() };
+    let stem: String = std::path::Path::new(&name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' })
+        .take(60)
+        .collect();
+    let stem = if stem.trim().is_empty() { "meme".to_string() } else { stem.trim().to_string() };
+    tokio::task::spawn_blocking(move || {
+        // Made in a folder of its own and moved in when finished, so a copy cut short (the
+        // app closed mid-way) is never taken for a finished one.
+        let work = dir.join("work");
+        let _ = std::fs::remove_dir_all(&work);
+        let made = meme_media::shrink::shrink_to_fit(ffmpeg.as_ref(), &path, media_kind, limit, &work, &stem);
+        let out = made.and_then(|made| {
+            let dst = dir.join(made.file_name().context("no file name")?);
+            std::fs::rename(&made, &dst)?;
+            Ok(dst)
+        });
+        let _ = std::fs::remove_dir_all(&work);
+        out
+    })
+    .await?
+}
+
 /// Copy a meme so it fits Discord's upload limit (10 MB without Nitro, changeable): the file
 /// itself when it fits, else a shrunk copy (made once, then kept in `cache/discord`).
 #[tauri::command]
 pub async fn copy_for_discord(state: State<'_, AppState>, id: i64) -> CmdResult<DiscordCopy> {
-    let item = state.lib.get_item(id)?;
     let limit_mb = discord_copy_mb(&state.lib);
     let limit = limit_mb * 1_048_576;
     let (path, kind) = state.lib.media_path(id)?.ok_or_else(|| CmdError("this meme's file is missing".into()))?;
@@ -552,38 +634,10 @@ pub async fn copy_for_discord(state: State<'_, AppState>, id: i64) -> CmdResult<
         state.lib.mark_used(&[id])?;
         return Ok(DiscordCopy { shrunk: false, size: original, original, limit_mb });
     }
-    let media_kind = match kind {
-        Kind::Video => meme_media::MediaKind::Video,
-        Kind::Gif => meme_media::MediaKind::Gif,
-        Kind::Image => meme_media::MediaKind::Image,
-        Kind::Text => return Err(CmdError("text memes have no file".into())),
-    };
-    let hash = item.hash.clone().unwrap_or_default();
-    let dir = state.lib.storage.root().join("cache").join("discord").join(format!("{}-{limit_mb}mb", &hash[..hash.len().min(16)]));
-    // A copy made before is reused.
-    let cached = std::fs::read_dir(&dir).ok().and_then(|rd| {
-        rd.flatten().map(|e| e.path()).find(|p| p.is_file() && std::fs::metadata(p).map(|m| m.len() <= limit).unwrap_or(false))
-    });
-    let out = match cached {
-        Some(p) => p,
-        None => {
-            let name = if item.summary.title.trim().is_empty() { item.summary.source_name.clone() } else { item.summary.title.clone() };
-            let stem: String = std::path::Path::new(&name)
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default()
-                .chars()
-                .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' })
-                .take(60)
-                .collect();
-            let stem = if stem.trim().is_empty() { "meme".to_string() } else { stem.trim().to_string() };
-            let ff = state.ffmpeg.clone();
-            let d = dir.clone();
-            tokio::task::spawn_blocking(move || meme_media::shrink::shrink_to_fit(ff.as_ref(), &path, media_kind, limit, &d, &stem))
-                .await
-                .map_err(|e| CmdError(e.to_string()))??
-        }
-    };
+    if kind == Kind::Text {
+        return Err(CmdError("text memes have no file".into()));
+    }
+    let out = small_copy(&state.lib, state.ffmpeg.clone(), id, limit).await.map_err(|e| CmdError(format!("{e:#}")))?;
     let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
     clipboard::set_files(&[out])?;
     state.lib.mark_used(&[id])?;

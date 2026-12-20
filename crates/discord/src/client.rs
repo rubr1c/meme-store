@@ -65,12 +65,32 @@ pub struct Channel {
     pub parent_id: Option<String>,
     #[serde(default)]
     pub position: Option<i64>,
+    /// Threads only.
+    #[serde(default)]
+    pub thread_metadata: Option<ThreadMeta>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ThreadMeta {
+    /// When the thread was closed (the key for paging through old threads).
+    #[serde(default)]
+    pub archive_timestamp: Option<String>,
+}
+
+/// Forum and media channels hold posts (threads) and no messages of their own.
+pub fn is_forum_kind(kind: i64) -> bool {
+    matches!(kind, 15 | 16)
 }
 
 impl Channel {
     /// Text-like channels that hold messages (text, announcement, voice/stage text chats).
     pub fn has_messages(&self) -> bool {
         matches!(self.kind, 0 | 2 | 5 | 13)
+    }
+
+    /// Channels whose memes can be imported: those with messages, and forums (their posts).
+    pub fn importable(&self) -> bool {
+        self.has_messages() || is_forum_kind(i64::from(self.kind))
     }
 }
 
@@ -319,6 +339,36 @@ impl Client {
 
     pub async fn channels(&self, guild_id: &str) -> Result<Vec<Channel>, ApiError> {
         self.send(Method::GET, &format!("/guilds/{guild_id}/channels"), |r| r).await
+    }
+
+    /// Every open thread (and forum post) of a server the bot can see.
+    pub async fn active_threads(&self, guild_id: &str) -> Result<Vec<Channel>, ApiError> {
+        #[derive(Deserialize)]
+        struct Threads {
+            #[serde(default)]
+            threads: Vec<Channel>,
+        }
+        let t: Threads = self.send(Method::GET, &format!("/guilds/{guild_id}/threads/active"), |r| r).await?;
+        Ok(t.threads)
+    }
+
+    /// One page of a channel's closed public threads, latest closed first, and whether there
+    /// are more. `before` is the `archive_timestamp` of the last thread of the page before.
+    pub async fn archived_threads(&self, channel_id: &str, before: Option<&str>) -> Result<(Vec<Channel>, bool), ApiError> {
+        #[derive(Deserialize)]
+        struct Threads {
+            #[serde(default)]
+            threads: Vec<Channel>,
+            #[serde(default)]
+            has_more: bool,
+        }
+        let t: Threads = self
+            .send(Method::GET, &format!("/channels/{channel_id}/threads/archived/public"), |r| match before {
+                Some(b) => r.query(&[("limit", "100"), ("before", b)]),
+                None => r.query(&[("limit", "100")]),
+            })
+            .await?;
+        Ok((t.threads, t.has_more))
     }
 
     /// Up to 100 messages, newest first.

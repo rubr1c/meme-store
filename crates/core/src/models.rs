@@ -72,6 +72,10 @@ pub struct DiscordRef {
     pub url_expires_at: Option<i64>,
     pub origin: String,
     pub posted_at: i64,
+    /// Size of the copy on Discord, in bytes.
+    pub size: i64,
+    /// The copy on Discord is a smaller version (the file was over the upload limit).
+    pub shrunk: bool,
 }
 
 impl DiscordRef {
@@ -98,6 +102,11 @@ pub struct ItemDetail {
     pub tags: Vec<ItemTag>,
     pub ocr_text: Option<String>,
     pub discord: Vec<DiscordRef>,
+    /// Where the upload to the vault stands, for a meme with no copy on Discord:
+    /// "queued", "running" or "failed" (None: nothing is planned).
+    pub upload_state: Option<String>,
+    /// Why the upload failed.
+    pub upload_error: Option<String>,
     pub created_at: i64,
     pub added_at: i64,
 }
@@ -158,6 +167,9 @@ pub struct LibraryStats {
     pub untagged: i64,
     pub unfiled: i64,
     pub on_discord: i64,
+    /// Memes with a file (not text memes) that have no copy on Discord.
+    #[serde(default)]
+    pub not_on_discord: i64,
     pub bytes: i64,
     /// Memes in the trash (not counted in the rest).
     #[serde(default)]

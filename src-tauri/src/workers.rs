@@ -271,20 +271,43 @@ impl Ctx {
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 let total = p.total.load(Relaxed);
                 if total > 0 {
-                    let shown = UploadShown { id, name: shown_name.clone(), sent: p.sent.load(Relaxed), total, active: true };
+                    let shown = UploadShown { id, name: shown_name.clone(), sent: p.sent.load(Relaxed), total, active: true, shrinking: false };
                     let _ = app.emit("upload-progress", shown);
                 }
             }
         });
-        let result = meme_discord::sync::upload_item(&self.lib, &client, id, limit).await;
+        let result = match self.copy_that_fits(id, limit, &name).await {
+            Ok(copy) => meme_discord::sync::upload_item_with(&self.lib, &client, id, limit, copy.as_deref()).await,
+            Err(f) => Err(f),
+        };
         // Wait until the ticker has really stopped, so no late "99%" lands after the "done".
         ticker.abort();
         let _ = ticker.await;
-        let _ = self.app.emit("upload-progress", UploadShown { id, name, sent: 0, total: 0, active: false });
+        let _ = self.app.emit("upload-progress", UploadShown { id, name, sent: 0, total: 0, active: false, shrinking: false });
         result?;
         // Only this meme changed (it now has a Discord copy): update its tile, no reload.
         emit_item_updated(&self.app, &self.lib, id);
         Ok(())
+    }
+
+    /// For a meme over the upload limit: a smaller copy to send in its place (None: the file
+    /// fits as it is). The library keeps the full file.
+    async fn copy_that_fits(&self, id: i64, limit: i64, name: &str) -> Result<Option<std::path::PathBuf>, Failure> {
+        let Ok(Some((path, _))) = self.lib.media_path(id) else { return Ok(None) };
+        let size = std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0);
+        // Fits, or already on Discord (the upload then has nothing to do).
+        if size <= limit || self.lib.get_item(id).map(|i| !i.discord.is_empty()).unwrap_or(true) {
+            return Ok(None);
+        }
+        let too_big = meme_discord::sync::too_big(size, limit);
+        if !meme_discord::sync::load_settings(&self.lib).map(|s| s.shrink_big).unwrap_or(true) {
+            return Err(Failure::Permanent { error: format!("{too_big}. Smaller copies are switched off in the Discord settings") });
+        }
+        let _ = self.app.emit("upload-progress", UploadShown { id, name: name.to_string(), sent: 0, total: 0, active: true, shrinking: true });
+        match crate::commands::small_copy(&self.lib, self.ffmpeg.clone(), id, limit as u64).await {
+            Ok(copy) => Ok(Some(copy)),
+            Err(e) => Err(Failure::Permanent { error: format!("{too_big} and a smaller copy couldn't be made: {e:#}") }),
+        }
     }
 }
 
@@ -295,6 +318,8 @@ struct UploadShown {
     sent: u64,
     total: u64,
     active: bool,
+    /// A smaller copy is being made first (the file is over the upload limit).
+    shrinking: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -326,8 +351,13 @@ impl Ctx {
             let _ = self.app.emit("link-failed", LinkFailed { url: url.clone(), error: error.to_string() });
         };
 
+        // Only a part of the video was asked for ("From a link…" with a start or an end).
+        let part = job.payload.get("clip").and_then(|c| {
+            meme_fetch::Part::new(c.get("start_ms").and_then(|v| v.as_i64()), c.get("end_ms").and_then(|v| v.as_i64()))
+        });
+
         let dir = self.lib.storage.tmp_path("");
-        let fetched = match self.fetcher.fetch(&url, &dir, &format!("link{}", job.id)).await {
+        let fetched = match self.fetcher.fetch_part(&url, &dir, &format!("link{}", job.id), part).await {
             Ok(f) => f,
             Err(FetchError::Retry(error)) => {
                 if job.attempts >= max_attempts(jobs::FETCH) {
@@ -341,8 +371,29 @@ impl Ctx {
             }
         };
 
+        // A file that arrived whole (an X video, a direct link) is cut here.
+        let fetched = match part {
+            Some(p) if !fetched.clipped => {
+                let ff = self.ffmpeg.clone();
+                match tokio::task::spawn_blocking(move || cut_part(ff.as_ref(), fetched, p)).await {
+                    Ok(Ok(f)) => f,
+                    Ok(Err(e)) => {
+                        let error = format!("{e:#}");
+                        failed(&error);
+                        return Err(Failure::Permanent { error });
+                    }
+                    Err(e) => return Err(Failure::Retry { error: e.to_string(), after_ms: None }),
+                }
+            }
+            _ => fetched,
+        };
+
         let lib = self.lib.clone();
-        let source = url.clone();
+        // The note says which part it is.
+        let source = match part {
+            Some(p) => format!("{url} ({})", p.label()),
+            None => url.clone(),
+        };
         let stored = tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<i64>, usize)> {
             let mut ids = Vec::new();
             let mut added = 0;
@@ -406,10 +457,103 @@ impl Ctx {
     }
 }
 
+/// Keep only `part` of every video in `fetched` (pictures and GIFs are left alone). The cut
+/// files replace the downloaded ones.
+fn cut_part(ff: Option<&Ffmpeg>, mut fetched: meme_fetch::Fetched, part: meme_fetch::Part) -> anyhow::Result<meme_fetch::Fetched> {
+    use anyhow::Context;
+    let remove_all = |files: &[meme_fetch::FetchedFile]| {
+        for f in files {
+            let _ = std::fs::remove_file(&f.path);
+        }
+    };
+    let mut cut_any = false;
+    for i in 0..fetched.files.len() {
+        let src = fetched.files[i].path.clone();
+        if !matches!(meme_core::storage::detect_path(&src), Some((Kind::Video, _))) {
+            continue;
+        }
+        let Some(ff) = ff else {
+            remove_all(&fetched.files);
+            anyhow::bail!("ffmpeg is needed to keep only a part of a video");
+        };
+        let dst = src.with_extension("cut.mp4");
+        let edit = meme_media::edit::Edit { keep: vec![(part.start_ms, part.end_ms.unwrap_or(i64::MAX))], mute: false, crop: None, speed: 1.0 };
+        if let Err(e) = meme_media::edit::cut_video(ff, &src, &edit, &dst, |_| {}).with_context(|| format!("cutting out {}", part.label())) {
+            let _ = std::fs::remove_file(&dst);
+            remove_all(&fetched.files);
+            return Err(e);
+        }
+        let _ = std::fs::remove_file(&src);
+        let file = &mut fetched.files[i];
+        file.name = std::path::Path::new(&file.name).with_extension("mp4").to_string_lossy().into_owned();
+        file.path = dst;
+        cut_any = true;
+    }
+    fetched.clipped = cut_any;
+    Ok(fetched)
+}
+
 fn max_attempts(kind: &str) -> i64 {
     match kind {
         jobs::THUMB | jobs::OCR => 3,
         jobs::FETCH => 6,
         _ => jobs::DEFAULT_MAX_ATTEMPTS,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A video that arrived whole (an X post, a direct link) is cut to the asked part; a
+    /// picture beside it is left alone.
+    #[test]
+    fn cuts_a_whole_download_to_the_part() {
+        let Some(ff) = Ffmpeg::locate(None) else {
+            eprintln!("ffmpeg not found: skipped");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("link1-1.part");
+        let made = std::process::Command::new(&ff.ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=duration=6:size=320x240:rate=25", "-f", "lavfi", "-i", "sine=duration=6"])
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-f", "mp4", "-y"])
+            .arg(&video)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let picture = dir.path().join("link1-2.part");
+        std::fs::write(&picture, b"\x89PNG\r\n\x1a\n not really a picture").unwrap();
+
+        let fetched = meme_fetch::Fetched {
+            files: vec![
+                meme_fetch::FetchedFile { path: video.clone(), name: "x_someone_1.mov".into() },
+                meme_fetch::FetchedFile { path: picture.clone(), name: "x_someone_2.png".into() },
+            ],
+            ..Default::default()
+        };
+        let part = meme_fetch::Part::new(Some(1500), Some(4000)).unwrap();
+        let out = cut_part(Some(&ff), fetched, part).unwrap();
+        assert!(out.clipped);
+        assert_eq!(out.files[0].name, "x_someone_1.mp4");
+        assert!(!video.exists(), "the whole download is gone");
+        let ms = meme_media::probe_video(&ff, &out.files[0].path).unwrap().duration_ms.unwrap();
+        assert!((2300..=2700).contains(&ms), "2.5 s asked, got {ms} ms");
+        assert_eq!(out.files[1].path, picture, "pictures are not touched");
+
+        // To the end.
+        let whole = dir.path().join("link2-1.part");
+        std::fs::copy(&out.files[0].path, &whole).unwrap();
+        let fetched = meme_fetch::Fetched { files: vec![meme_fetch::FetchedFile { path: whole, name: "clip.mp4".into() }], ..Default::default() };
+        let out = cut_part(Some(&ff), fetched, meme_fetch::Part::new(Some(1000), None).unwrap()).unwrap();
+        let ms = meme_media::probe_video(&ff, &out.files[0].path).unwrap().duration_ms.unwrap();
+        assert!((1300..=1700).contains(&ms), "1.5 s left, got {ms} ms");
+
+        // Without ffmpeg nothing half-done is left behind.
+        let lone = dir.path().join("link3-1.part");
+        std::fs::copy(&out.files[0].path, &lone).unwrap();
+        let fetched = meme_fetch::Fetched { files: vec![meme_fetch::FetchedFile { path: lone.clone(), name: "clip.mp4".into() }], ..Default::default() };
+        assert!(cut_part(None, fetched, part).is_err());
+        assert!(!lone.exists());
     }
 }

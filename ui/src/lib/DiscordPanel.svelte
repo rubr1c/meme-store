@@ -10,7 +10,7 @@
   let channels = $state<DiscordChannel[]>([]);
   let loadingChannels = $state(false);
   let settings = $state<DiscordSettings>({
-    guild_id: null, guild_name: null, vault_channel_id: null, auto_upload: true, folder_root: "Discord", max_download_mb: 0, keep_watching: false,
+    guild_id: null, guild_name: null, vault_channel_id: null, auto_upload: true, folder_root: "Discord", max_download_mb: 0, keep_watching: false, threads: true, shrink_big: true,
   });
   let watched = $state<Record<string, boolean>>({});
   let saving = $state(false);
@@ -81,7 +81,7 @@
     try {
       settings.guild_name = guilds.find((g) => g.id === settings.guild_id)?.name ?? settings.guild_name;
       settings.max_download_mb = Math.max(0, Math.round(Number(settings.max_download_mb) || 0));
-      const chosen = channels.filter((c) => watched[c.id]).map((c) => ({ id: c.id, name: c.name ?? c.id }));
+      const chosen = channels.filter((c) => watched[c.id]).map((c) => ({ id: c.id, name: c.name ?? c.id, type: c.type }));
       await api.discordSaveSettings($state.snapshot(settings), chosen);
       toast(chosen.length ? `Syncing ${chosen.length} channel${chosen.length > 1 ? "s" : ""}…` : "Saved", "success");
       await store.refreshDiscord();
@@ -301,6 +301,7 @@
               <label class="chan">
                 <input type="checkbox" bind:checked={watched[c.id]} />
                 <span class="cname">#{c.name}</span>
+                {#if c.type === 15 || c.type === 16}<span class="kind" title="A forum: every post in it is imported">forum</span>{/if}
                 {#if cur && (cur.found || cur.backfill_done)}
                   <span class="faint small">
                     {cur.downloaded}/{cur.found} downloaded{cur.backfill_done ? "" : " · importing…"}
@@ -314,6 +315,10 @@
             Each channel's whole history is imported once, into <b>{settings.folder_root || "Discord"} › #channel</b>. Move memes to
             any folder you like afterwards: their Discord link stays.
           </p>
+          <label class="check">
+            <input type="checkbox" bind:checked={settings.threads} />
+            Import threads and forum posts too (their memes go into the channel's folder)
+          </label>
           <label class="check">
             <input type="checkbox" bind:checked={settings.keep_watching} />
             Keep checking these channels for new posts (every 2 minutes while the app is open)
@@ -351,9 +356,13 @@
           <input type="checkbox" bind:checked={settings.auto_upload} disabled={!settings.vault_channel_id} />
           Upload memes I add locally in the background (one at a time, retried if it fails)
         </label>
+        <label class="check">
+          <input type="checkbox" bind:checked={settings.shrink_big} disabled={!settings.vault_channel_id} />
+          Files over the limit go up as a smaller copy (your own file stays as it is)
+        </label>
         <p class="faint small">
-          Then "Copy Discord link" works for everything. Limit on this server: {formatBytes(st.upload_limit || 20 * 1048576)} per file —
-          bigger files stay local. Use a private channel only the bot can post in.
+          Then "Copy Discord link" works for everything. Limit on this server: {formatBytes(st.upload_limit || 20 * 1048576)} per file.
+          Use a private channel only the bot can post in. What isn't up yet is under <b>Tidy up › Not on Discord</b>.
         </p>
       </section>
 
@@ -635,6 +644,13 @@
   .tiny {
     padding: 1px 6px;
     font-size: 11px;
+  }
+  .kind {
+    font-size: 10px;
+    color: var(--text-3);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    padding: 0 4px;
   }
   .err {
     color: var(--err);

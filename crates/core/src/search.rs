@@ -1,6 +1,6 @@
 //! Query language: free words/"phrases" are matched against title, filename, note, text,
 //! tags and OCR text. Filters: `tag:x`, `folder:x` (incl. subfolders, `folder:none` = unfiled),
-//! `type:image|gif|video|text`, `is:fav|untagged|local|synced|recent`, `has:ocr|text`.
+//! `type:image|gif|video|text`, `is:fav|untagged|local|synced|nodiscord|recent`, `has:ocr|text`.
 //! `is:recent` lists memes copied lately, most recent first.
 //! Prefix any filter or word with `-` to exclude it.
 
@@ -215,6 +215,8 @@ pub fn build_terms(terms: &[Term], req: &SearchRequest) -> Built {
                             "untagged" => "NOT EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id = i.id)",
                             "tagged" | "tags" => "EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id = i.id)",
                             "local" => "NOT EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = i.id)",
+                            // Memes with a file that have no copy on Discord (text memes have no file to upload).
+                            "nodiscord" | "notondiscord" => "(i.kind != 'text' AND NOT EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = i.id))",
                             "synced" | "discord" => "EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = i.id)",
                             "ocr" => "EXISTS (SELECT 1 FROM ocr o WHERE o.item_id = i.id AND length(trim(o.text)) > 0)",
                             "noocr" => "NOT EXISTS (SELECT 1 FROM ocr o WHERE o.item_id = i.id)",

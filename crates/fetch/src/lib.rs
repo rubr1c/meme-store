@@ -43,8 +43,52 @@ pub struct FetchedFile {
     pub name: String,
 }
 
+/// A part of a video: from `start_ms` to `end_ms` (None: to the end).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    pub start_ms: i64,
+    pub end_ms: Option<i64>,
+}
+
+impl Part {
+    /// None when there is nothing to cut (from the start to the end) or the range is empty.
+    pub fn new(start_ms: Option<i64>, end_ms: Option<i64>) -> Option<Part> {
+        let start_ms = start_ms.unwrap_or(0).max(0);
+        match end_ms {
+            None if start_ms == 0 => None,
+            Some(e) if e <= start_ms => None,
+            _ => Some(Part { start_ms, end_ms }),
+        }
+    }
+
+    /// yt-dlp's `--download-sections` value, e.g. `*83.5-95` or `*83.5-inf`.
+    fn section(&self) -> String {
+        let secs = |ms: i64| format!("{}", ms as f64 / 1000.0);
+        match self.end_ms {
+            Some(e) => format!("*{}-{}", secs(self.start_ms), secs(e)),
+            None => format!("*{}-inf", secs(self.start_ms)),
+        }
+    }
+
+    /// For people, e.g. `1:23 to 1:35` or `from 1:23`.
+    pub fn label(&self) -> String {
+        let t = |ms: i64| {
+            let s = ms / 1000;
+            let tenth = (ms % 1000) / 100;
+            let frac = if tenth > 0 { format!(".{tenth}") } else { String::new() };
+            if s >= 3600 { format!("{}:{:02}:{:02}{frac}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}{frac}", s / 60, s % 60) }
+        };
+        match self.end_ms {
+            Some(e) => format!("{} to {}", t(self.start_ms), t(e)),
+            None => format!("from {}", t(self.start_ms)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Fetched {
+    /// Only the asked part was downloaded (yt-dlp cut it): there is nothing left to cut.
+    pub clipped: bool,
     pub files: Vec<FetchedFile>,
     /// Post text or video title, when the site gives one.
     pub text: Option<String>,
@@ -92,11 +136,17 @@ impl Fetcher {
 
     /// Download whatever the link points at into `dir`. Temp files are named `<tag>-…`.
     pub async fn fetch(&self, link: &str, dir: &Path, tag: &str) -> Result<Fetched, FetchError> {
+        self.fetch_part(link, dir, tag, None).await
+    }
+
+    /// [`fetch`](Self::fetch), wanting only a part of the video. Video sites give just that
+    /// part (`Fetched::clipped`); anything else arrives whole and is left for the caller to cut.
+    pub async fn fetch_part(&self, link: &str, dir: &Path, tag: &str, part: Option<Part>) -> Result<Fetched, FetchError> {
         let url = normalize_link(link).ok_or_else(|| Failed(format!("not a link: {link}")))?;
         tokio::fs::create_dir_all(dir).await.map_err(|e| Retry(format!("temp folder: {e}")))?;
         let result = match tweet_ref(&url) {
-            Some(post) => self.fetch_tweet(&post, &url, dir, tag).await,
-            None => self.fetch_other(&url, dir, tag).await,
+            Some(post) => self.fetch_tweet(&post, &url, dir, tag, part).await,
+            None => self.fetch_other(&url, dir, tag, part).await,
         };
         if result.is_err() {
             cleanup(dir, tag).await;
@@ -106,7 +156,7 @@ impl Fetcher {
 
     // ------------------------------------------------------------------ X / Twitter
 
-    async fn fetch_tweet(&self, post: &PostRef, url: &Url, dir: &Path, tag: &str) -> Result<Fetched, FetchError> {
+    async fn fetch_tweet(&self, post: &PostRef, url: &Url, dir: &Path, tag: &str, part: Option<Part>) -> Result<Fetched, FetchError> {
         let mut temporary = Vec::new();
         let mut found = None;
         let sources = [
@@ -128,7 +178,7 @@ impl Fetcher {
         }
         let Some(p) = found else {
             if let Some(exe) = self.ytdlp_path() {
-                return self.ytdlp(&exe, url.as_str(), dir, tag).await;
+                return self.ytdlp(&exe, url.as_str(), dir, tag, part).await;
             }
             return Err(if temporary.len() == sources.len() {
                 Retry(format!("couldn't reach X: {}", temporary.join("; ")))
@@ -151,7 +201,7 @@ impl Fetcher {
             self.download(&media, &path).await?;
             files.push(FetchedFile { path, name });
         }
-        Ok(Fetched { files, text: Some(p.text).filter(|t| !t.is_empty()), posted_at: p.posted_at })
+        Ok(Fetched { clipped: false, files, text: Some(p.text).filter(|t| !t.is_empty()), posted_at: p.posted_at })
     }
 
     async fn get_json(&self, url: &str) -> Result<Option<Value>, FetchError> {
@@ -169,7 +219,7 @@ impl Fetcher {
 
     // ------------------------------------------------------------------ other links
 
-    async fn fetch_other(&self, url: &Url, dir: &Path, tag: &str) -> Result<Fetched, FetchError> {
+    async fn fetch_other(&self, url: &Url, dir: &Path, tag: &str, part: Option<Part>) -> Result<Fetched, FetchError> {
         let mut page: Option<(Url, String)> = None;
         let mut open_error = None;
         match self.send(url.as_str()).await {
@@ -193,7 +243,7 @@ impl Fetcher {
         // Video sites (TikTok, Instagram, Reddit, YouTube…): yt-dlp knows them.
         let mut ytdlp_error = None;
         if let Some(exe) = self.ytdlp_path() {
-            match self.ytdlp(&exe, url.as_str(), dir, tag).await {
+            match self.ytdlp(&exe, url.as_str(), dir, tag, part).await {
                 Ok(f) => return Ok(f),
                 Err(Retry(e)) => return Err(Retry(e)),
                 // A site yt-dlp doesn't know: maybe the page itself previews a picture.
@@ -209,7 +259,7 @@ impl Fetcher {
                 let name = file_name_from_url(&media);
                 let path = dir.join(format!("{tag}-1.part"));
                 self.download(media.as_str(), &path).await?;
-                return Ok(Fetched { files: vec![FetchedFile { path, name }], text: page_title(html), posted_at: None });
+                return Ok(Fetched { clipped: false, files: vec![FetchedFile { path, name }], text: page_title(html), posted_at: None });
             }
         }
 
@@ -224,7 +274,7 @@ impl Fetcher {
         })
     }
 
-    async fn ytdlp(&self, exe: &Path, url: &str, dir: &Path, tag: &str) -> Result<Fetched, FetchError> {
+    async fn ytdlp(&self, exe: &Path, url: &str, dir: &Path, tag: &str, part: Option<Part>) -> Result<Fetched, FetchError> {
         let template = dir.join(format!("{tag}-%(id).60B.%(ext)s"));
         let mut cmd = tokio::process::Command::new(exe);
         cmd.args([
@@ -245,10 +295,18 @@ impl Fetcher {
             "bv*[vcodec^=avc]+ba[ext=m4a]/b[vcodec^=avc]/bv*+ba/b",
             "--merge-output-format",
             "mp4",
-            "--max-filesize",
-        ])
-        .arg(self.max_bytes.to_string())
-        .args(["--no-simulate", "--print", "after_move:filepath", "--print", "after_move:%(timestamp)s", "--print", "after_move:title"]);
+        ]);
+        match part {
+            // Only that part is downloaded, cut exactly (which re-encodes it). The size limit
+            // is about the whole video, so it can't be asked for here.
+            Some(p) => {
+                cmd.arg("--download-sections").arg(p.section()).arg("--force-keyframes-at-cuts");
+            }
+            None => {
+                cmd.arg("--max-filesize").arg(self.max_bytes.to_string());
+            }
+        }
+        cmd.args(["--no-simulate", "--print", "after_move:filepath", "--print", "after_move:%(timestamp)s", "--print", "after_move:title"]);
         if let Some(ff) = &self.ffmpeg {
             cmd.arg("--ffmpeg-location").arg(ff);
         }
@@ -288,7 +346,12 @@ impl Fetcher {
             .file_name()
             .map(|n| n.to_string_lossy().trim_start_matches(&format!("{tag}-")).to_string())
             .unwrap_or_else(|| "video.mp4".into());
+        if part.is_some() && std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > self.max_bytes {
+            let _ = std::fs::remove_file(&path);
+            return Err(Failed(format!("that part is over the {} MB limit", self.max_bytes / 1_048_576)));
+        }
         Ok(Fetched {
+            clipped: part.is_some(),
             files: vec![FetchedFile { path, name }],
             text: Some(title).filter(|t| !t.is_empty() && t != "NA"),
             posted_at,
@@ -867,6 +930,27 @@ pub fn locate_ytdlp() -> Option<PathBuf> {
     }
     dirs.push(PathBuf::from(r"C:\tools\yt-dlp"));
     dirs.into_iter().map(|d| d.join(&exe)).find(|p| p.is_file())
+}
+
+#[cfg(test)]
+mod part_tests {
+    use super::Part;
+
+    #[test]
+    fn parts() {
+        assert_eq!(Part::new(None, None), None, "the whole video");
+        assert_eq!(Part::new(Some(0), None), None);
+        assert_eq!(Part::new(Some(5000), Some(5000)), None, "nothing in it");
+        assert_eq!(Part::new(Some(9000), Some(4000)), None);
+        let p = Part::new(Some(83_500), Some(95_000)).unwrap();
+        assert_eq!(p.section(), "*83.5-95");
+        assert_eq!(p.label(), "1:23.5 to 1:35");
+        let p = Part::new(Some(3_725_000), None).unwrap();
+        assert_eq!(p.section(), "*3725-inf");
+        assert_eq!(p.label(), "from 1:02:05");
+        assert_eq!(Part::new(None, Some(12_000)).unwrap().section(), "*0-12");
+        assert_eq!(Part::new(Some(-5), Some(12_000)).unwrap().start_ms, 0);
+    }
 }
 
 #[cfg(test)]

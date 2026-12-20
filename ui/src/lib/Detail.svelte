@@ -163,9 +163,15 @@
       <div class="sync mono" class:on={d.discord.length > 0}>
         <span class="sdot"></span>
         {#if d.discord.length}
-          On Discord{d.discord.length > 1 ? ` · ${d.discord.length} copies` : ""}
+          On Discord{d.discord.length > 1 ? ` · ${d.discord.length} copies` : ""}{d.discord.every((r) => r.shrunk) ? ` · smaller copy (${formatBytes(d.discord[0].size)})` : ""}
         {:else if d.kind === "text"}
           Local only
+        {:else if d.upload_state === "failed"}
+          <span class="why" title={d.upload_error ?? ""}>Not on Discord: {d.upload_error ?? "the upload failed"}</span>
+        {:else if d.upload_state === "running"}
+          Uploading to the vault…
+        {:else if d.upload_state === "queued"}
+          Waiting to upload to the vault
         {:else if store.discord?.settings.vault_channel_id}
           Local · will upload to the vault
         {:else}
@@ -246,7 +252,7 @@
           {#each d.discord as r (r.id)}
             <div class="dref">
               <Icon name="discord" size={13} />
-              <span class="grow">{r.origin === "uploaded" ? "Vault upload" : "Posted"} <span class="faint mono">{new Date(r.posted_at).toLocaleDateString()}</span></span>
+              <span class="grow">{r.origin === "uploaded" ? "Vault upload" : "Posted"} <span class="faint mono">{new Date(r.posted_at).toLocaleDateString()}{r.shrunk ? ` · smaller copy, ${formatBytes(r.size)}` : ""}</span></span>
               <button class="ghost icon" title="Copy message link" aria-label="Copy message link" onclick={() => api.copyText(`https://discord.com/channels/${r.guild_id}/${r.channel_id}/${r.message_id}`).then(() => toast("Message link copied", "success"))}>
                 <Icon name="link" size={13} />
               </button>
@@ -431,6 +437,18 @@
   }
   .sync.on {
     color: var(--text-2);
+  }
+  .sync .why {
+    color: var(--warn);
+    white-space: normal;
+    line-height: 1.35;
+  }
+  .sync:has(.why) {
+    align-items: flex-start;
+  }
+  .sync:has(.why) .sdot {
+    margin-top: 4px;
+    flex: none;
   }
   .sync.on .sdot {
     background: var(--accent);

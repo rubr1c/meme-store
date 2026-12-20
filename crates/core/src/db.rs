@@ -17,6 +17,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration { sql: include_str!("../migrations/004_recent_and_duplicates.sql"), after: Some(recent_from_picker) },
     Migration { sql: include_str!("../migrations/005_trash_and_use_count.sql"), after: None },
     Migration { sql: include_str!("../migrations/006_gifs.sql"), after: None },
+    Migration { sql: include_str!("../migrations/007_threads_and_shrunk.sql"), after: None },
 ];
 
 /// The quick picker (0.1.10) kept its recent picks in a setting: move them into
@@ -333,5 +334,60 @@ mod tests {
         assert_eq!(everything(&conn), before, "memes, folders, tags and settings untouched");
         let gifs: i64 = conn.query_row("SELECT COUNT(*) FROM gifs", [], |r| r.get(0)).unwrap();
         assert_eq!(gifs, 0);
+    }
+
+    /// A library at schema 6 with imported channels and Discord copies, migrated to the latest:
+    /// channels keep their progress and get the thread columns, copies count as full-size.
+    #[test]
+    fn migrates_v6_library_to_threads_and_shrunk() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn).unwrap();
+        for m in &MIGRATIONS[..6] {
+            conn.execute_batch(m.sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 6).unwrap();
+        conn.execute_batch(
+            "INSERT INTO items(id, kind, hash, ext, size, created_at, added_at) VALUES (1, 'image', 'h1', 'png', 10, 0, 5), (2, 'video', 'h2', 'mp4', 90000000, 0, 6);
+             INSERT INTO import_cursors(channel_id, guild_id, name, oldest_seen_id, newest_seen_id, backfill_done, watch) VALUES
+               ('c1', 'g', 'memes', '100', '900', 1, 1), ('c2', 'g', 'general', '50', '60', 0, 0);
+             INSERT INTO discord_refs(id, item_id, guild_id, channel_id, message_id, attachment_id, filename, size, cdn_url, url_expires_at, origin, posted_at) VALUES
+               (1, 1, 'g', 'c1', 'm1', 'a1', 'pic.png', 10, 'https://cdn/a1', 123, 'imported', 7),
+               (2, NULL, 'g', 'c1', 'm2', 'a2', 'big.mp4', 90000000, 'https://cdn/a2', NULL, 'imported', 8);
+             INSERT INTO jobs(kind, item_id, payload, status, attempts, next_run_at, last_error, created_at, updated_at) VALUES
+               ('upload', 2, 'null', 'failed', 1, 0, 'too big for Discord', 0, 0);",
+        )
+        .unwrap();
+        let old = |conn: &Connection, sql: &str| -> Vec<String> {
+            let mut st = conn.prepare(sql).unwrap();
+            let n = st.column_count();
+            st.query_map([], |r| (0..n).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<Result<Vec<_>, _>>()).unwrap().map(|r| format!("{:?}", r.unwrap())).collect()
+        };
+        let cursors = "SELECT channel_id, guild_id, name, oldest_seen_id, newest_seen_id, backfill_done, watch FROM import_cursors ORDER BY channel_id";
+        let refs = "SELECT id, item_id, guild_id, channel_id, message_id, attachment_id, filename, size, cdn_url, url_expires_at, origin, posted_at FROM discord_refs ORDER BY id";
+        let (cursors_before, refs_before, jobs_before) = (old(&conn, cursors), old(&conn, refs), old(&conn, "SELECT * FROM jobs"));
+
+        migrate(&mut conn).unwrap();
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v as usize, SCHEMA_VERSION);
+        assert_eq!(old(&conn, cursors), cursors_before, "import progress kept");
+        assert_eq!(old(&conn, refs), refs_before, "Discord copies kept");
+        assert_eq!(old(&conn, "SELECT * FROM jobs"), jobs_before);
+
+        // Channels imported before: not threads, plain text channels, threads still to list.
+        let added: Vec<(Option<String>, i64, i64)> = conn
+            .prepare("SELECT parent_id, kind, threads_done FROM import_cursors ORDER BY channel_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(added, vec![(None, 0, 0), (None, 0, 0)]);
+        let shrunk: i64 = conn.query_row("SELECT SUM(shrunk) FROM discord_refs", [], |r| r.get(0)).unwrap();
+        assert_eq!(shrunk, 0, "copies made before are the full files");
+
+        // A thread row under a channel works.
+        conn.execute("INSERT INTO import_cursors(channel_id, guild_id, name, parent_id, kind) VALUES ('t1', 'g', 'a thread', 'c1', 11)", []).unwrap();
+        let under: i64 = conn.query_row("SELECT COUNT(*) FROM import_cursors WHERE parent_id = 'c1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(under, 1);
     }
 }

@@ -4,7 +4,7 @@
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { open } from "@tauri-apps/plugin-dialog";
   import { api, type ImportProgress } from "./lib/api";
-  import { store, actions, toast, prompt } from "./lib/store.svelte";
+  import { store, actions, toast } from "./lib/store.svelte";
   import Sidebar from "./lib/Sidebar.svelte";
   import TopBar from "./lib/TopBar.svelte";
   import Grid from "./lib/Grid.svelte";
@@ -12,6 +12,7 @@
   import StatusBar from "./lib/StatusBar.svelte";
   import Viewer from "./lib/Viewer.svelte";
   import Dialog from "./lib/Dialog.svelte";
+  import LinkDialog from "./lib/LinkDialog.svelte";
   import Toasts from "./lib/Toasts.svelte";
   import JobsPanel from "./lib/JobsPanel.svelte";
   import TextMemeDialog from "./lib/TextMemeDialog.svelte";
@@ -78,16 +79,13 @@
     store.refreshJobs();
   }
 
-  async function addFromLink() {
-    const text = await prompt("Download from a link", "", {
-      placeholder: "https://x.com/someone/status/…",
-      confirmLabel: "Download",
-      message:
-        "X / Twitter, YouTube (videos and Shorts), Instagram, TikTok, Reddit and most other video sites, plus direct picture and video links. Paste several links to get them all. The meme lands in the folder you're viewing and goes to the vault like any new meme.",
-    });
-    if (!text?.trim()) return;
+  let linkDialogOpen = $state(false);
+
+  async function addFromLink(r: { text: string; clip: { start_ms: number | null; end_ms: number | null } | null } | null) {
+    linkDialogOpen = false;
+    if (!r?.text.trim()) return;
     try {
-      linksQueued(await api.importLinks(text, store.folderId));
+      linksQueued(await api.importLinks(r.text, store.folderId, [], r.clip));
     } catch (e) {
       toast(String(e), "error");
     }
@@ -140,10 +138,12 @@
         toast(`${added === 1 ? "1 new meme" : `${added} new memes`} from ${folder}`, "success", 4000);
         store.backgroundRefresh(true);
       }),
-      listen<{ id: number; name: string; sent: number; total: number; active: boolean }>("upload-progress", (e) => {
+      listen<{ id: number; name: string; sent: number; total: number; active: boolean; shrinking?: boolean }>("upload-progress", (e) => {
         const p = e.payload;
         clearTimeout(uploadTimer);
         if (!p.active) return void (store.upload = null);
+        // Making the smaller copy sends one notice and can take minutes: it stays until the next one.
+        if (p.shrinking) return void (store.upload = { id: p.id, name: p.name, sent: 0, total: 0, rate: 0, at: performance.now(), shrinking: true });
         // Updates come every 0.4 s while an upload runs; if they stop, so does the bar.
         uploadTimer = setTimeout(() => (store.upload = null), 4000);
         const now = performance.now();
@@ -303,7 +303,7 @@
           textDialogBody = "";
           textDialogOpen = true;
         }}
-        onLink={addFromLink}
+        onLink={() => (linkDialogOpen = true)}
       />
       <div class="content">
         <main>
@@ -341,6 +341,9 @@
 {/if}
 {#if store.duplicatesOpen}
   <DuplicatesDialog onClose={() => (store.duplicatesOpen = false)} />
+{/if}
+{#if linkDialogOpen}
+  <LinkDialog onDone={addFromLink} />
 {/if}
 {#if textDialogOpen}
   <TextMemeDialog initialBody={textDialogBody} onClose={() => (textDialogOpen = false)} />

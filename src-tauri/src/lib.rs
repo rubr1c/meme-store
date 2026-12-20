@@ -194,6 +194,7 @@ pub fn run() {
             discord::discord_channels,
             discord::discord_save_settings,
             discord::discord_sync_now,
+            discord::discord_upload_missing,
             discord::discord_set_commands,
             discord::discord_user_install,
             discord::discord_rescan_channel,

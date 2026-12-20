@@ -16,10 +16,13 @@
     trash: "trash",
   };
 
+  // "Not on Discord" only means something once there is a vault to upload to.
+  let hasVault = $derived(!!store.discord?.settings.vault_channel_id);
+
   function count(v: View): number | undefined {
     const s = store.info?.stats;
     if (!s) return undefined;
-    return { all: s.items, recent: undefined, fav: s.favorites || undefined, untagged: s.untagged, unfiled: s.unfiled || undefined, local: s.items - s.on_discord, trash: s.trashed || undefined }[v];
+    return { all: s.items, recent: undefined, fav: s.favorites || undefined, untagged: s.untagged, unfiled: s.unfiled || undefined, local: s.not_on_discord || undefined, trash: s.trashed || undefined }[v];
   }
 
   let children = $derived.by(() => {
@@ -336,7 +339,7 @@
     </button>
     {#if tidyOpen}
       <div class="sub">
-        {#each VIEWS.filter((v) => v.group === "tidy") as v (v.id)}
+        {#each VIEWS.filter((v) => v.group === "tidy" && (v.id !== "local" || hasVault || store.view === "local")) as v (v.id)}
           {@render viewRow(v)}
         {/each}
         <button class="row" class:active={store.duplicatesOpen} onclick={() => (store.duplicatesOpen = true)} title="Memes that look like the same picture: keep one, the rest go to the trash">

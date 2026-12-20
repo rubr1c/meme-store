@@ -22,6 +22,7 @@ export const VIEWS: { id: View; label: string; filter: string; group: "main" | "
   { id: "fav", label: "Favorites", filter: "is:fav", group: "main" },
   { id: "untagged", label: "No tags", filter: "is:untagged", group: "tidy" },
   { id: "unfiled", label: "No folder", filter: "folder:none", group: "tidy" },
+  { id: "local", label: "Not on Discord", filter: "is:nodiscord", group: "tidy" },
   { id: "trash", label: "Trash", filter: "is:trash", group: "trash" },
 ];
 
@@ -88,7 +89,7 @@ class AppStore {
   jobStats = $state<KindStats[]>([]);
   importProgress = $state<ImportProgress | null>(null);
   /** The upload to Discord that is running now, with its speed in bytes/s. */
-  upload = $state<{ id: number; name: string; sent: number; total: number; rate: number; at: number } | null>(null);
+  upload = $state<{ id: number; name: string; sent: number; total: number; rate: number; at: number; shrinking?: boolean } | null>(null);
 
   discord = $state<import("./api").DiscordStatus | null>(null);
   /** Groups of memes that look like the same meme (see Tidy up › Duplicates). */
@@ -701,6 +702,16 @@ export const actions = {
     store.clearSelection();
     toast(`Deleted ${count(Array(done))} for good`, "success");
     await store.refreshAll();
+  },
+  /** "Not on Discord" › Upload now: queue what is missing and try failed uploads again. */
+  async uploadMissing() {
+    try {
+      const n = await api.discordUploadMissing();
+      toast(n ? `Uploading ${count(Array(n))} to the vault in the background` : "Nothing left to upload", n ? "info" : "success");
+      store.refreshJobs();
+    } catch (e) {
+      toast(String(e), "error");
+    }
   },
 };
 

@@ -39,7 +39,12 @@
   {#if store.discord?.sync.running}
     <span class="job"><span class="spin"></span>Discord: {store.discord.sync.phase.toLowerCase()} {store.discord.sync.channel}</span>
   {/if}
-  {#if up}
+  {#if up?.shrinking}
+    <span class="job" title="{up.name} is over Discord's upload limit, so a smaller copy goes to the vault. Your file stays as it is.">
+      <span class="spin"></span>Making a smaller copy for Discord
+      <span class="faint ellipsis name">{up.name}</span>
+    </span>
+  {:else if up}
     {@const pct = up.total ? Math.min(100, (up.sent / up.total) * 100) : 0}
     {@const more = (uploadsLeft?.queued ?? 0) + (uploadsLeft?.running ?? 0) - 1}
     <span class="job" title="Uploading {up.name} to the Discord vault">

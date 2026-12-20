@@ -40,6 +40,10 @@ export interface ItemFolder { id: number; name: string; path: string }
 export interface DiscordRef {
   id: number; guild_id: string; channel_id: string; message_id: string; attachment_id: string;
   filename: string; cdn_url: string; url_expires_at: number | null; origin: "imported" | "uploaded"; posted_at: number;
+  /** Size of the copy on Discord. */
+  size: number;
+  /** The copy on Discord is a smaller version: the file was over the upload limit. */
+  shrunk: boolean;
 }
 
 export interface ItemDetail extends ItemSummary {
@@ -51,6 +55,10 @@ export interface ItemDetail extends ItemSummary {
   tags: ItemTag[];
   ocr_text: string | null;
   discord: DiscordRef[];
+  /** For a meme with no copy on Discord: where its upload to the vault stands. */
+  upload_state: "queued" | "running" | "failed" | null;
+  /** Why the upload failed. */
+  upload_error: string | null;
   created_at: number;
   added_at: number;
 }
@@ -61,6 +69,8 @@ export interface SavedSearch { id: number; name: string; query: string }
 export interface LibraryStats {
   items: number; images: number; gifs: number; videos: number; texts: number;
   favorites: number; untagged: number; unfiled: number; on_discord: number; bytes: number;
+  /** Memes with a file (not text memes) that have no copy on Discord. */
+  not_on_discord: number;
   /** In the trash (not counted in the others). */
   trashed: number;
 }
@@ -89,6 +99,10 @@ export interface DiscordChannel { id: string; type: number; name: string | null;
 export interface DiscordSettings {
   guild_id: string | null; guild_name: string | null; vault_channel_id: string | null; auto_upload: boolean; folder_root: string;
   max_download_mb: number; keep_watching: boolean;
+  /** Import a channel's threads with it, and the posts of forum channels. */
+  threads: boolean;
+  /** A meme over the upload limit goes to the vault as a smaller copy. */
+  shrink_big: boolean;
 }
 export interface ChannelCursor {
   channel_id: string; guild_id: string; name: string; oldest_seen_id: string | null; newest_seen_id: string | null;
@@ -178,8 +192,9 @@ export const api = {
     invoke<void>("import_paths", { paths, folderId, tags }),
   importStatus: () => invoke<ImportProgress>("import_status"),
   /** Queue downloads for every link in the text; returns how many were queued. */
-  importLinks: (text: string, folderId: number | null, tags: string[] = []) =>
-    invoke<number>("import_links", { text, folderId, tags }),
+  /** `clip`: keep only a part of the video (either end may be left open). */
+  importLinks: (text: string, folderId: number | null, tags: string[] = [], clip: { start_ms: number | null; end_ms: number | null } | null = null) =>
+    invoke<number>("import_links", { text, folderId, tags, clip }),
   /** Import whatever is on the clipboard (files, links, a picture) into the folder. */
   pasteImport: (folderId: number | null) => invoke<PasteResult>("paste_import", { folderId }),
 
@@ -191,8 +206,10 @@ export const api = {
   discordDisconnect: () => invoke<void>("discord_disconnect"),
   discordGuilds: () => invoke<DiscordGuild[]>("discord_guilds"),
   discordChannels: (guildId: string) => invoke<DiscordChannel[]>("discord_channels", { guildId }),
-  discordSaveSettings: (settings: DiscordSettings, channels: { id: string; name: string }[]) =>
+  discordSaveSettings: (settings: DiscordSettings, channels: { id: string; name: string; type: number }[]) =>
     invoke<void>("discord_save_settings", { settings, channels }),
+  /** Send every meme with no copy on Discord to the vault now; returns how many are waiting. */
+  discordUploadMissing: () => invoke<number>("discord_upload_missing"),
   discordSyncNow: () => invoke<void>("discord_sync_now"),
   discordSetCommands: (settings: BotSettings) => invoke<void>("discord_set_commands", { settings }),
   /** Lets the bot be added to your account; returns the link that adds it. */

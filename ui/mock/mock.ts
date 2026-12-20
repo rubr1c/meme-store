@@ -43,6 +43,8 @@ let notDuplicates: string[] = [];
 let discordMb = 10;
 let botSettings = { on: true, everyone: false, inbox_channel_id: null as string | null };
 let botAdded = false;
+/** "Not on Discord" › Upload now was pressed. */
+let uploadsStarted = false;
 let watches: { path: string; folder_id: number | null; since: number }[] = [{ path: "C:\\Users\\me\\Downloads", folder_id: 1, since: Date.now() }];
 /** Mock "close matches": `C0DE` stands for the OCR-misread `code`. */
 const fold = (s: string) => s.toLowerCase().replace(/0/g, "o").replace(/[1l|]/g, "i");
@@ -105,6 +107,7 @@ function matches(it: Item, q: string): boolean {
     if (t === "is:fav") return it.favorite;
     if (t === "is:recent") return usedAt.has(it.id);
     if (t === "is:untagged") return it.tags.length === 0;
+    if (t === "is:nodiscord") return it.kind !== "text" && !it.on_discord;
     if (t === "folder:none") return it.folders.length === 0;
     const hay = [it.title, it.source_name, it.text_body, it.ocr_text ?? "", ...it.tags.map((x) => x.name)].join(" ").toLowerCase();
     return hay.includes(t.toLowerCase());
@@ -143,7 +146,8 @@ mockIPC(
             items: live().length, images: live().filter((i) => i.kind === "image").length, gifs: live().filter((i) => i.kind === "gif").length,
             videos: live().filter((i) => i.kind === "video").length, texts: live().filter((i) => i.kind === "text").length,
             favorites: live().filter((i) => i.favorite).length,
-            untagged: live().filter((i) => !i.tags.length).length, unfiled: live().filter((i) => !i.folders.length).length, on_discord: 1, bytes: 1_234_567,
+            untagged: live().filter((i) => !i.tags.length).length, unfiled: live().filter((i) => !i.folders.length).length, on_discord: live().filter((i) => i.on_discord).length,
+            not_on_discord: live().filter((i) => i.kind !== "text" && !i.on_discord).length, bytes: 1_234_567,
             trashed: trashed.size,
           },
         };
@@ -175,9 +179,12 @@ mockIPC(
           folders: it.folders.map((id) => ({ id, name: folders.find((f) => f.id === id)?.name ?? "", path: pathOf(id) })),
           created_at: Date.now() - 86_400_000 * 30,
           added_at: Date.now(),
+          // Every seventh meme is a big video whose Discord copy is a smaller one.
           discord: it.on_discord
-            ? [{ id: 1, guild_id: "1", channel_id: "2", message_id: "3", attachment_id: "4", filename: it.source_name, cdn_url: "", url_expires_at: null, origin: "imported", posted_at: Date.now() - 86_400_000 * 90 }]
+            ? [{ id: 1, guild_id: "1", channel_id: "2", message_id: "3", attachment_id: "4", filename: it.source_name, cdn_url: "", url_expires_at: null, origin: it.id % 7 === 0 ? "uploaded" : "imported", posted_at: Date.now() - 86_400_000 * 90, size: 9_800_000, shrunk: it.id % 7 === 0 }]
             : [],
+          upload_state: it.on_discord || it.kind === "text" ? null : uploadsStarted ? "queued" : it.id % 2 ? "failed" : null,
+          upload_error: it.on_discord || it.kind === "text" || uploadsStarted || !(it.id % 2) ? null : "too big for Discord (61.4 MB, the limit is 50 MB) and a smaller copy couldn't be made: the video is too long to fit in 50 MB",
         };
       }
       case "set_favorite":
@@ -274,7 +281,7 @@ mockIPC(
         return {
           connected: true, has_token: true, bot: { id: "123", username: "MemeVault", bot: true },
           invite_url: "https://discord.com/oauth2/authorize?client_id=123&scope=bot&permissions=101376",
-          settings: { guild_id: "g1", guild_name: "The Meme Server", vault_channel_id: "c9", auto_upload: true, folder_root: "Discord", max_download_mb: 0, keep_watching: false },
+          settings: { guild_id: "g1", guild_name: "The Meme Server", vault_channel_id: "c9", auto_upload: true, folder_root: "Discord", max_download_mb: 0, keep_watching: false, threads: true, shrink_big: true },
           channels: [
             { channel_id: "c1", guild_id: "g1", name: "memes", oldest_seen_id: "1", newest_seen_id: "9", backfill_done: true, watch: true, found: 1840, downloaded: 1838 },
             { channel_id: "c2", guild_id: "g1", name: "shitposting", oldest_seen_id: "5", newest_seen_id: "9", backfill_done: false, watch: true, found: 412, downloaded: 380 },
@@ -285,6 +292,13 @@ mockIPC(
           skipped: [3, 180 * 1048576],
           commands: { state: botSettings.on ? "listening" : "off", error: null, user_install: botAdded, install_url: "https://discord.com/oauth2/authorize?client_id=123&integration_type=1&scope=applications.commands", instant_inbox: true, settings: { ...botSettings } },
         };
+      case "discord_upload_missing": {
+        uploadsStarted = true;
+        const waiting = live().filter((i) => i.kind !== "text" && !i.on_discord);
+        // Like the real uploads: they land one after another.
+        waiting.forEach((it, n) => setTimeout(() => { it.on_discord = true; emit("item-updated", { id: it.id, summary: it }); }, 1500 * (n + 1)));
+        return waiting.length;
+      }
       case "discord_set_commands":
         botSettings = { ...args.settings };
         return null;
@@ -304,6 +318,7 @@ mockIPC(
           { id: "c2", type: 0, name: "shitposting", parent_id: null, position: 1 },
           { id: "c3", type: 0, name: "general", parent_id: null, position: 2 },
           { id: "c9", type: 0, name: "meme-vault", parent_id: null, position: 3 },
+          { id: "c10", type: 15, name: "templates", parent_id: null, position: 4 },
         ];
       case "picker_settings":
         return { hotkey: pickerHotkey, autopaste: pickerAutopaste };

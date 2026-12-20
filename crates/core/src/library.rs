@@ -434,6 +434,21 @@ impl Library {
         let ocr_text: Option<String> =
             conn.query_row("SELECT text FROM ocr WHERE item_id = ?1", [id], |r| r.get(0)).optional()?;
         let discord = discord_refs_for(&conn, id)?;
+        let (upload_state, upload_error): (Option<String>, Option<String>) = if discord.is_empty() {
+            conn.query_row(
+                "SELECT status, last_error FROM jobs WHERE kind = 'upload' AND item_id = ?1 ORDER BY id DESC LIMIT 1",
+                [id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?
+            .map(|(status, error)| {
+                let failed = status == "failed";
+                (Some(status), error.filter(|e| failed && !e.is_empty()))
+            })
+            .unwrap_or((None, None))
+        } else {
+            (None, None)
+        };
         let folder_ids: Vec<i64> = {
             let mut stmt = conn.prepare("SELECT folder_id FROM item_folders WHERE item_id = ?1 ORDER BY added_at")?;
             let rows = stmt.query_map([id], |r| r.get(0))?;
@@ -461,6 +476,8 @@ impl Library {
             tags,
             ocr_text,
             discord,
+            upload_state,
+            upload_error,
             created_at,
             added_at,
         })
@@ -489,7 +506,8 @@ impl Library {
                     COALESCE(SUM(NOT EXISTS (SELECT 1 FROM item_folders m WHERE m.item_id = items.id)), 0),
                     COALESCE(SUM(EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = items.id)), 0),
                     COALESCE(SUM(size), 0),
-                    (SELECT COUNT(*) FROM items WHERE deleted_at IS NOT NULL)
+                    (SELECT COUNT(*) FROM items WHERE deleted_at IS NOT NULL),
+                    COALESCE(SUM(kind != 'text' AND NOT EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = items.id)), 0)
              FROM items WHERE deleted_at IS NULL",
             [],
             |r| {
@@ -503,6 +521,7 @@ impl Library {
                     untagged: r.get(6)?,
                     unfiled: r.get(7)?,
                     on_discord: r.get(8)?,
+                    not_on_discord: r.get(11)?,
                     bytes: r.get(9)?,
                     trashed: r.get(10)?,
                 })
@@ -1158,8 +1177,8 @@ fn prune_tags(conn: &Connection) -> Result<()> {
 
 pub fn discord_refs_for(conn: &Connection, item_id: i64) -> Result<Vec<DiscordRef>> {
     let mut stmt = conn.prepare(
-        "SELECT id, guild_id, channel_id, message_id, attachment_id, filename, cdn_url, url_expires_at, origin, posted_at
-         FROM discord_refs WHERE item_id = ?1 ORDER BY origin = 'uploaded' DESC, posted_at ASC",
+        "SELECT id, guild_id, channel_id, message_id, attachment_id, filename, cdn_url, url_expires_at, origin, posted_at, size, shrunk
+         FROM discord_refs WHERE item_id = ?1 ORDER BY shrunk, origin = 'uploaded' DESC, posted_at ASC",
     )?;
     let rows = stmt.query_map([item_id], |r| {
         Ok(DiscordRef {
@@ -1173,6 +1192,8 @@ pub fn discord_refs_for(conn: &Connection, item_id: i64) -> Result<Vec<DiscordRe
             url_expires_at: r.get(7)?,
             origin: r.get(8)?,
             posted_at: r.get(9)?,
+            size: r.get(10)?,
+            shrunk: r.get(11)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

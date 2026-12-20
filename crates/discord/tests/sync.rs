@@ -516,3 +516,170 @@ async fn daily_link_refresh_renews_expiring_links_in_batches() {
     assert!(sync::links_needing_refresh(&lib).unwrap().is_empty());
     assert!(!sync::link_refresh_due(&lib));
 }
+
+/// A channel's threads (open and closed) and a forum's posts are found once, read like
+/// channels, and their memes land in the channel's folder.
+#[tokio::test]
+async fn imports_threads_and_forum_posts() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let (_d, lib) = lib();
+    sync::set_watched_kinds(&lib, "g1", &[("c1".into(), "memes".into(), 0), ("f1".into(), "templates".into(), 15)]).unwrap();
+
+    let thread = |id: &str, parent: &str, name: &str, closed: Option<&str>| {
+        json!({ "id": id, "type": 11, "name": name, "parent_id": parent, "thread_metadata": { "archived": closed.is_some(), "archive_timestamp": closed } })
+    };
+    Mock::given(method("GET"))
+        .and(path("/guilds/g1/threads/active"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "threads": [
+            thread("t1", "c1", "best of 2024", None),
+            thread("p1", "f1", "drake", None),
+            thread("tx", "other", "a channel that isn't imported", None),
+        ] })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Closed threads of #memes: two pages.
+    Mock::given(method("GET"))
+        .and(path("/channels/c1/threads/archived/public"))
+        .and(query_param_is_missing("before"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "threads": [thread("t2", "c1", "old one", Some("2024-05-01T00:00:00Z"))], "has_more": true })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/channels/c1/threads/archived/public"))
+        .and(query_param("before", "2024-05-01T00:00:00Z"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "threads": [thread("t3", "c1", "older one", Some("2023-01-01T00:00:00Z"))], "has_more": false })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/channels/f1/threads/archived/public"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "threads": [], "has_more": false })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // A message in a forum post names the post as its channel.
+    let mut in_post = msg(&base, "700", "drake.gif", GIF.len(), "ffffffff");
+    in_post["channel_id"] = json!("p1");
+    Mock::given(method("GET"))
+        .and(path("/channels/p1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([in_post])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET")).and(path("/cdn/drake.gif")).respond_with(ResponseTemplate::new(200).set_body_bytes(GIF)).mount(&server).await;
+
+    let client = Client::with_base("token", &base).unwrap();
+    let found = sync::discover_threads(&lib, &client).await.unwrap();
+    assert_eq!(found.new, 4, "two open, two closed; the other channel's thread is not ours");
+    assert_eq!(found.open, vec!["t1".to_string(), "p1".to_string()]);
+    // Everything is listed: a second look asks Discord nothing (the mocks allow one call each).
+    assert_eq!(sync::discover_threads(&lib, &client).await.unwrap().new, 0);
+
+    let all = sync::all_cursors(&lib).unwrap();
+    assert_eq!(all.len(), 6);
+    assert!(all.iter().filter(|c| c.parent_id.is_none()).all(|c| c.threads_done));
+    assert!(all.iter().filter(|c| c.parent_id.is_some()).all(|c| c.watch && !c.backfill_done));
+
+    // The forum itself has no messages; its post is read like a channel.
+    let forum = all.iter().find(|c| c.channel_id == "f1").unwrap();
+    let out = sync::backfill_page(&lib, &client, forum).await.unwrap();
+    assert_eq!((out.messages, out.done), (0, true));
+    let post = all.iter().find(|c| c.channel_id == "p1").unwrap();
+    let out = sync::backfill_page(&lib, &client, post).await.unwrap();
+    assert_eq!((out.queued, out.done), (1, true));
+    let item = sync::download_ref(&lib, Some(&client), pending_ref_ids(&lib)[0], false).await.unwrap().item().unwrap();
+    let res = lib.search(&SearchRequest { query: "folder:#templates".into(), ..Default::default() }).unwrap();
+    assert_eq!(res.items.iter().map(|i| i.id).collect::<Vec<_>>(), vec![item], "in the forum's folder, not one per post");
+
+    // What the user sees: two channels, the forum counting its post's meme, done only when
+    // every thread is.
+    let shown = sync::list_cursors(&lib).unwrap();
+    assert_eq!(shown.iter().map(|c| c.channel_id.as_str()).collect::<Vec<_>>(), vec!["c1", "f1"]);
+    let forum = shown.iter().find(|c| c.channel_id == "f1").unwrap();
+    assert_eq!((forum.found, forum.downloaded, forum.backfill_done), (1, 1, true));
+    assert!(!shown.iter().find(|c| c.channel_id == "c1").unwrap().backfill_done, "its threads are still to read");
+
+    // Unticking a channel stops its threads too; a rescan forgets them all.
+    sync::set_watched_kinds(&lib, "g1", &[("c1".into(), "memes".into(), 0)]).unwrap();
+    let all = sync::all_cursors(&lib).unwrap();
+    assert!(!all.iter().find(|c| c.channel_id == "p1").unwrap().watch);
+    assert!(all.iter().find(|c| c.channel_id == "t1").unwrap().watch);
+    assert_eq!(all.iter().find(|c| c.channel_id == "f1").unwrap().kind, 15, "still known as a forum");
+    sync::reset_cursor(&lib, "f1").unwrap();
+    let all = sync::all_cursors(&lib).unwrap();
+    assert!(!all.iter().find(|c| c.channel_id == "f1").unwrap().threads_done);
+    assert!(!all.iter().find(|c| c.channel_id == "p1").unwrap().backfill_done);
+}
+
+/// A meme over the upload limit goes to the vault as a smaller copy; the library keeps the
+/// full file, and the meme no longer counts as "not on Discord".
+#[tokio::test]
+async fn a_file_over_the_limit_goes_up_as_a_smaller_copy() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let (dir, lib) = lib();
+    sync::save_settings(
+        &lib,
+        &DiscordSettings { guild_id: Some("g1".into()), vault_channel_id: Some("vault".into()), auto_upload: true, ..Default::default() },
+    )
+    .unwrap();
+    // The full file: a GIF with padding after its end, so it is over the limit below.
+    let mut big = GIF.to_vec();
+    big.extend_from_slice(&[0u8; 200]);
+    let f = dir.path().join("long clip.gif");
+    std::fs::write(&f, &big).unwrap();
+    let item = lib.add_file(&f, &Default::default()).unwrap().item_id;
+    lib.add_text("", "copypasta", None, &[]).unwrap();
+    let limit = GIF.len() as i64 + 50;
+
+    let not_on_discord = |lib: &Library| -> Vec<i64> {
+        lib.search(&SearchRequest { query: "is:nodiscord".into(), ..Default::default() }).unwrap().items.iter().map(|i| i.id).collect()
+    };
+    assert_eq!(not_on_discord(&lib), vec![item], "the text meme has no file to upload");
+    assert_eq!(lib.stats().unwrap().not_on_discord, 1);
+    sync::queue_uploads(&lib).unwrap();
+    assert_eq!(lib.get_item(item).unwrap().upload_state.as_deref(), Some("queued"));
+
+    Mock::given(method("GET")).and(path("/channels/vault/messages")).respond_with(ResponseTemplate::new(200).set_body_json(json!([]))).mount(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/channels/vault/messages"))
+        .and(|req: &wiremock::Request| {
+            let has = |needle: &[u8]| req.body.windows(needle.len()).any(|w| w == needle);
+            // The copy's bytes under the original's name with the copy's ending, tagged as this meme.
+            has(b"long clip.mp4") && has(b"-# ms:") && !has(&[0u8; 200])
+        })
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "900", "channel_id": "vault", "content": "", "timestamp": "2024-01-01T00:00:00Z",
+            "attachments": [{ "id": "a900", "filename": "long_clip.mp4", "size": GIF.len(),
+                               "url": "https://cdn.discordapp.com/attachments/vault/a900/long_clip.mp4?ex=ffffffff&is=0&hm=z" }],
+            "embeds": []
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = Client::with_base("token", &base).unwrap();
+    // As it is, it doesn't fit.
+    match sync::upload_item(&lib, &client, item, limit).await {
+        Err(Failure::Permanent { error }) => assert!(error.contains("too big for Discord"), "{error}"),
+        other => panic!("{other:?}"),
+    }
+    // A copy that is still too big is refused too.
+    assert!(matches!(sync::upload_item_with(&lib, &client, item, limit, Some(&f)).await, Err(Failure::Permanent { .. })));
+
+    let copy = dir.path().join("made smaller.mp4");
+    std::fs::write(&copy, GIF).unwrap();
+    sync::upload_item_with(&lib, &client, item, limit, Some(&copy)).await.unwrap();
+
+    let d = lib.get_item(item).unwrap();
+    assert_eq!(d.discord.len(), 1);
+    assert!(d.discord[0].shrunk);
+    assert_eq!(d.discord[0].size, GIF.len() as i64);
+    assert_eq!(d.size, big.len() as i64, "the library still has the full file");
+    assert_eq!(std::fs::read(d.summary.media_path.as_ref().unwrap()).unwrap(), big);
+    assert!(not_on_discord(&lib).is_empty());
+    assert_eq!(lib.stats().unwrap().not_on_discord, 0);
+    assert!(matches!(sync::fresh_link(&lib, None, item).await.unwrap(), LinkResult::Ready { .. }));
+}

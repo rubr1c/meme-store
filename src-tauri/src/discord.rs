@@ -382,26 +382,57 @@ async fn sync_loop(app: AppHandle, discord: Arc<DiscordState>, lib: Arc<meme_cor
 
 /// One pass: finish importing history for every watched channel, then pick up new posts.
 async fn run_sync(app: &AppHandle, discord: &DiscordState, lib: &meme_core::Library, jobs: &Notify, client: &Client) {
-    let cursors: Vec<ChannelCursor> = match sync::list_cursors(lib) {
-        Ok(c) => c.into_iter().filter(|c| c.watch).collect(),
-        Err(e) => {
-            tracing::error!("listing channels: {e:#}");
-            return;
-        }
-    };
     set_status(app, discord, |s| {
         s.running = true;
         s.last_error = None;
         s.messages_scanned = 0;
         s.queued = 0;
     });
+    let settings = sync::load_settings(lib).unwrap_or_default();
+    let mut error: Option<String> = None;
+
+    // Threads and forum posts get their own rows first, then are read like channels.
+    let mut open_threads: Vec<String> = Vec::new();
+    if settings.threads {
+        set_status(app, discord, |s| {
+            s.phase = "Looking for threads".into();
+            s.channel = String::new();
+        });
+        match sync::discover_threads(lib, client).await {
+            Ok(t) => {
+                if t.new > 0 {
+                    tracing::info!("found {} threads and forum posts to import", t.new);
+                }
+                open_threads = t.open;
+            }
+            Err(e) => {
+                tracing::warn!("listing threads failed: {e}");
+                error = Some(format!("threads: {e}"));
+            }
+        }
+    }
+    let all: Vec<ChannelCursor> = match sync::all_cursors(lib) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!("listing channels: {e:#}");
+            return;
+        }
+    };
+    let name_of = |id: &str| all.iter().find(|c| c.channel_id == id).map(|c| c.name.clone()).unwrap_or_default();
+    let cursors: Vec<ChannelCursor> = all.iter().filter(|c| c.watch && (settings.threads || c.parent_id.is_none())).cloned().collect();
 
     // History is imported once; new posts are only picked up if the user asked for that.
-    let keep_watching = sync::load_settings(lib).map(|s| s.keep_watching).unwrap_or(false);
-    let mut error: Option<String> = None;
+    let keep_watching = settings.keep_watching;
     'channels: for cur in cursors {
         let mut cur = cur;
-        let label = format!("#{}", cur.name);
+        let label = match &cur.parent_id {
+            Some(p) => format!("#{} › {}", name_of(p), cur.name),
+            None => format!("#{}", cur.name),
+        };
+        // A closed thread gets no new posts: don't ask Discord about hundreds of them.
+        if cur.backfill_done && cur.parent_id.is_some() && !open_threads.contains(&cur.channel_id) {
+            continue;
+        }
         if !cur.backfill_done {
             set_status(app, discord, |s| {
                 s.phase = "Importing history".into();
@@ -422,7 +453,7 @@ async fn run_sync(app: &AppHandle, discord: &DiscordState, lib: &meme_core::Libr
                             break;
                         }
                         // Re-read the saved cursor so a crash right now resumes from this page.
-                        match sync::list_cursors(lib).ok().and_then(|v| v.into_iter().find(|c| c.channel_id == cur.channel_id)) {
+                        match sync::all_cursors(lib).ok().and_then(|v| v.into_iter().find(|c| c.channel_id == cur.channel_id)) {
                             Some(c) => cur = c,
                             None => break,
                         }
@@ -648,7 +679,7 @@ pub async fn discord_guilds(state: State<'_, AppState>) -> CmdResult<Vec<Guild>>
 
 #[tauri::command]
 pub async fn discord_channels(state: State<'_, AppState>, guild_id: String) -> CmdResult<Vec<Channel>> {
-    let mut chans: Vec<Channel> = require_client(&state)?.channels(&guild_id).await?.into_iter().filter(|c| c.has_messages()).collect();
+    let mut chans: Vec<Channel> = require_client(&state)?.channels(&guild_id).await?.into_iter().filter(|c| c.importable()).collect();
     chans.sort_by_key(|c| (c.position.unwrap_or(0), c.name.clone()));
     Ok(chans)
 }
@@ -657,6 +688,9 @@ pub async fn discord_channels(state: State<'_, AppState>, guild_id: String) -> C
 pub struct WatchedChannel {
     id: String,
     name: String,
+    /// Discord's channel type (so a forum is known as one).
+    #[serde(default, rename = "type")]
+    kind: i64,
 }
 
 #[tauri::command]
@@ -667,14 +701,33 @@ pub async fn discord_save_settings(
 ) -> CmdResult<()> {
     let guild = settings.guild_id.clone().unwrap_or_default();
     sync::save_settings(&state.lib, &settings)?;
-    let list: Vec<(String, String)> = channels.into_iter().map(|c| (c.id, c.name)).collect();
-    sync::set_watched(&state.lib, &guild, &list)?;
+    let list: Vec<(String, String, i64)> = channels.into_iter().map(|c| (c.id, c.name, c.kind)).collect();
+    sync::set_watched_kinds(&state.lib, &guild, &list)?;
     if let (Some(client), false) = (state.discord.client(), guild.is_empty()) {
         let limit = sync::guild_upload_limit(&client, &guild).await;
         state.discord.upload_limit.store(limit, Ordering::Relaxed);
     }
     state.discord.wake.notify_one();
     Ok(())
+}
+
+/// Send every meme that has no copy on Discord to the vault now, trying failed ones again.
+/// Returns how many are waiting to upload.
+#[tauri::command]
+pub async fn discord_upload_missing(state: State<'_, AppState>) -> CmdResult<usize> {
+    if sync::load_settings(&state.lib)?.vault_channel_id.is_none() {
+        return Err(CmdError("pick a vault channel in the Discord settings first".into()));
+    }
+    meme_core::jobs::retry_failed(&state.lib.conn(), Some(meme_core::jobs::UPLOAD))?;
+    sync::queue_uploads(&state.lib)?;
+    let waiting: i64 = state.lib.conn().query_row(
+        "SELECT COUNT(*) FROM jobs j JOIN items i ON i.id = j.item_id
+         WHERE j.kind = 'upload' AND j.status IN ('queued', 'running') AND i.deleted_at IS NULL",
+        [],
+        |r| r.get(0),
+    )?;
+    state.jobs_notify.notify_waiters();
+    Ok(waiting as usize)
 }
 
 #[tauri::command]

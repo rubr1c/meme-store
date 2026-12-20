@@ -1,7 +1,7 @@
 //! Discord ⇄ library sync: history import with resumable cursors, downloads with URL refresh,
 //! background uploads to a vault channel, and fresh links for copying.
 
-use crate::client::{is_discord_cdn, snowflake_ms, upload_limit, url_expiry_ms, ApiError, Client, Message, Page};
+use crate::client::{is_discord_cdn, is_forum_kind, snowflake_ms, upload_limit, url_expiry_ms, ApiError, Channel, Client, Message, Page};
 use anyhow::Result;
 use futures_util::StreamExt;
 use meme_core::jobs::{self, Failure};
@@ -18,6 +18,8 @@ pub const KEY_AUTO_UPLOAD: &str = "discord_auto_upload";
 pub const KEY_FOLDER_ROOT: &str = "discord_folder_root";
 pub const KEY_MAX_DOWNLOAD_MB: &str = "discord_max_download_mb";
 pub const KEY_KEEP_WATCHING: &str = "discord_keep_watching";
+pub const KEY_THREADS: &str = "discord_threads";
+pub const KEY_SHRINK: &str = "discord_shrink_uploads";
 
 /// Files bigger than this download in their own lane, one at a time, after the rest.
 pub const BIG_FILE_BYTES: i64 = 25 * 1024 * 1024;
@@ -25,7 +27,7 @@ const MB: i64 = 1024 * 1024;
 
 const MEDIA_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif", "mp4", "webm", "mov", "mkv", "m4v"];
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscordSettings {
     pub guild_id: Option<String>,
     pub guild_name: Option<String>,
@@ -38,6 +40,32 @@ pub struct DiscordSettings {
     /// After a channel's history is imported, keep checking it for new posts.
     #[serde(default)]
     pub keep_watching: bool,
+    /// Import a channel's threads with it, and the posts of forum channels.
+    #[serde(default = "yes")]
+    pub threads: bool,
+    /// A meme over the upload limit goes to the vault as a smaller copy that fits.
+    #[serde(default = "yes")]
+    pub shrink_big: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for DiscordSettings {
+    fn default() -> Self {
+        Self {
+            guild_id: None,
+            guild_name: None,
+            vault_channel_id: None,
+            auto_upload: false,
+            folder_root: String::new(),
+            max_download_mb: 0,
+            keep_watching: false,
+            threads: true,
+            shrink_big: true,
+        }
+    }
 }
 
 pub fn load_settings(lib: &Library) -> Result<DiscordSettings> {
@@ -49,6 +77,8 @@ pub fn load_settings(lib: &Library) -> Result<DiscordSettings> {
         folder_root: lib.get_setting(KEY_FOLDER_ROOT)?.unwrap_or_else(|| "Discord".into()),
         max_download_mb: lib.get_setting(KEY_MAX_DOWNLOAD_MB)?.and_then(|s| s.parse().ok()).unwrap_or(0),
         keep_watching: lib.get_setting(KEY_KEEP_WATCHING)?.as_deref() == Some("1"),
+        threads: lib.get_setting(KEY_THREADS)?.as_deref() != Some("0"),
+        shrink_big: lib.get_setting(KEY_SHRINK)?.as_deref() != Some("0"),
     })
 }
 
@@ -60,6 +90,8 @@ pub fn save_settings(lib: &Library, s: &DiscordSettings) -> Result<()> {
     lib.set_setting(KEY_FOLDER_ROOT, if s.folder_root.trim().is_empty() { "Discord" } else { s.folder_root.trim() })?;
     lib.set_setting(KEY_MAX_DOWNLOAD_MB, &s.max_download_mb.max(0).to_string())?;
     lib.set_setting(KEY_KEEP_WATCHING, if s.keep_watching { "1" } else { "0" })?;
+    lib.set_setting(KEY_THREADS, if s.threads { "1" } else { "0" })?;
+    lib.set_setting(KEY_SHRINK, if s.shrink_big { "1" } else { "0" })?;
     Ok(())
 }
 
@@ -135,54 +167,179 @@ pub struct ChannelCursor {
     pub found: i64,
     /// Of those, already downloaded into the library.
     pub downloaded: i64,
+    /// For a thread or forum post: the channel it belongs to.
+    pub parent_id: Option<String>,
+    /// Discord's channel type (15 and 16: forums, which only hold posts).
+    pub kind: i64,
+    /// This channel's old (closed) threads have all been listed.
+    pub threads_done: bool,
 }
 
+fn cursor_from_row(r: &rusqlite::Row) -> rusqlite::Result<ChannelCursor> {
+    Ok(ChannelCursor {
+        channel_id: r.get(0)?,
+        guild_id: r.get(1)?,
+        name: r.get(2)?,
+        oldest_seen_id: r.get(3)?,
+        newest_seen_id: r.get(4)?,
+        backfill_done: r.get(5)?,
+        watch: r.get(6)?,
+        found: r.get(7)?,
+        downloaded: r.get(8)?,
+        parent_id: r.get(9)?,
+        kind: r.get(10)?,
+        threads_done: r.get(11)?,
+    })
+}
+
+/// The channels chosen for import, as the user sees them: a channel's threads and forum
+/// posts count as part of it (its numbers, and whether its import is finished).
 pub fn list_cursors(lib: &Library) -> Result<Vec<ChannelCursor>> {
+    const OF_CHANNEL: &str = "d.origin = 'imported' AND (d.channel_id = c.channel_id
+        OR d.channel_id IN (SELECT t.channel_id FROM import_cursors t WHERE t.parent_id = c.channel_id))";
+    let conn = lib.conn();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT c.channel_id, c.guild_id, c.name, c.oldest_seen_id, c.newest_seen_id,
+                c.backfill_done AND NOT EXISTS (SELECT 1 FROM import_cursors t WHERE t.parent_id = c.channel_id AND t.backfill_done = 0),
+                c.watch,
+                (SELECT COUNT(*) FROM discord_refs d WHERE {OF_CHANNEL}),
+                (SELECT COUNT(*) FROM discord_refs d WHERE {OF_CHANNEL} AND d.item_id IS NOT NULL),
+                c.parent_id, c.kind, c.threads_done
+         FROM import_cursors c WHERE c.parent_id IS NULL ORDER BY c.name"
+    ))?;
+    let rows = stmt.query_map([], cursor_from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Every row there is, threads and forum posts included, each with its own progress (what
+/// the sync works through). Channels come before their threads.
+pub fn all_cursors(lib: &Library) -> Result<Vec<ChannelCursor>> {
     let conn = lib.conn();
     let mut stmt = conn.prepare(
         "SELECT c.channel_id, c.guild_id, c.name, c.oldest_seen_id, c.newest_seen_id, c.backfill_done, c.watch,
                 (SELECT COUNT(*) FROM discord_refs d WHERE d.channel_id = c.channel_id AND d.origin = 'imported'),
-                (SELECT COUNT(*) FROM discord_refs d WHERE d.channel_id = c.channel_id AND d.origin = 'imported' AND d.item_id IS NOT NULL)
-         FROM import_cursors c ORDER BY c.name",
+                (SELECT COUNT(*) FROM discord_refs d WHERE d.channel_id = c.channel_id AND d.origin = 'imported' AND d.item_id IS NOT NULL),
+                c.parent_id, c.kind, c.threads_done
+         FROM import_cursors c ORDER BY c.parent_id IS NOT NULL, c.name",
     )?;
-    let rows = stmt.query_map([], |r| {
-        Ok(ChannelCursor {
-            channel_id: r.get(0)?,
-            guild_id: r.get(1)?,
-            name: r.get(2)?,
-            oldest_seen_id: r.get(3)?,
-            newest_seen_id: r.get(4)?,
-            backfill_done: r.get(5)?,
-            watch: r.get(6)?,
-            found: r.get(7)?,
-            downloaded: r.get(8)?,
-        })
-    })?;
+    let rows = stmt.query_map([], cursor_from_row)?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// Mark which channels to import/watch. Channels not listed stop being watched (their progress is kept).
 pub fn set_watched(lib: &Library, guild_id: &str, channels: &[(String, String)]) -> Result<()> {
+    let with_kind: Vec<(String, String, i64)> = channels.iter().map(|(id, name)| (id.clone(), name.clone(), 0)).collect();
+    set_watched_kinds(lib, guild_id, &with_kind)
+}
+
+/// [`set_watched`] with each channel's Discord type (so forums are known as such). A
+/// channel's threads follow it.
+pub fn set_watched_kinds(lib: &Library, guild_id: &str, channels: &[(String, String, i64)]) -> Result<()> {
     let mut conn = lib.conn();
     let tx = conn.transaction()?;
     tx.execute("UPDATE import_cursors SET watch = 0", [])?;
-    for (id, name) in channels {
+    for (id, name, kind) in channels {
         tx.execute(
-            "INSERT INTO import_cursors(channel_id, guild_id, name, watch) VALUES (?1, ?2, ?3, 1)
-             ON CONFLICT(channel_id) DO UPDATE SET watch = 1, name = excluded.name, guild_id = excluded.guild_id",
-            params![id, guild_id, name],
+            "INSERT INTO import_cursors(channel_id, guild_id, name, watch, kind) VALUES (?1, ?2, ?3, 1, ?4)
+             ON CONFLICT(channel_id) DO UPDATE SET watch = 1, name = excluded.name, guild_id = excluded.guild_id,
+                 kind = CASE WHEN excluded.kind != 0 THEN excluded.kind ELSE kind END",
+            params![id, guild_id, name, kind],
         )?;
     }
+    tx.execute(
+        "UPDATE import_cursors SET watch = COALESCE((SELECT p.watch FROM import_cursors p WHERE p.channel_id = import_cursors.parent_id), 0)
+         WHERE parent_id IS NOT NULL",
+        [],
+    )?;
     tx.commit()?;
     Ok(())
 }
 
+/// Forget a channel's progress (and its threads'), so everything is read again.
 pub fn reset_cursor(lib: &Library, channel_id: &str) -> Result<()> {
     lib.conn().execute(
-        "UPDATE import_cursors SET oldest_seen_id = NULL, newest_seen_id = NULL, backfill_done = 0 WHERE channel_id = ?1",
+        "UPDATE import_cursors SET oldest_seen_id = NULL, newest_seen_id = NULL, backfill_done = 0, threads_done = 0
+         WHERE channel_id = ?1 OR parent_id = ?1",
         [channel_id],
     )?;
     Ok(())
+}
+
+// ------------------------------------------------------------------ threads and forum posts
+
+fn add_thread(lib: &Library, guild_id: &str, t: &Channel) -> Result<usize> {
+    let Some(parent) = t.parent_id.as_deref() else { return Ok(0) };
+    let name = t.name.clone().unwrap_or_default();
+    let conn = lib.conn();
+    let added = conn.execute(
+        "INSERT OR IGNORE INTO import_cursors(channel_id, guild_id, name, parent_id, kind, watch) VALUES (?1, ?2, ?3, ?4, ?5, 1)",
+        params![t.id, guild_id, name, parent, i64::from(t.kind)],
+    )?;
+    if added == 0 {
+        conn.execute("UPDATE import_cursors SET name = ?2 WHERE channel_id = ?1 AND parent_id IS NOT NULL", params![t.id, name])?;
+    }
+    Ok(added)
+}
+
+/// What [`discover_threads`] saw.
+#[derive(Debug, Default)]
+pub struct Threads {
+    /// Threads and forum posts not known before.
+    pub new: usize,
+    /// Ids of the open ones: only these can get new posts.
+    pub open: Vec<String>,
+}
+
+/// Find the threads and forum posts of the watched channels and give each its own row, so
+/// the import reads them like channels.
+///
+/// A channel's closed threads are listed once (all pages). Open ones come from one request
+/// for the whole server, asked again on every pass while there is something to look for:
+/// a channel not yet listed, or "keep checking for new posts".
+pub async fn discover_threads(lib: &Library, client: &Client) -> Result<Threads, ApiError> {
+    let db = |e: anyhow::Error| ApiError::Network(e.to_string());
+    let cursors = all_cursors(lib).map_err(db)?;
+    let parents: Vec<&ChannelCursor> = cursors.iter().filter(|c| c.watch && c.parent_id.is_none()).collect();
+    let pending: Vec<&ChannelCursor> = parents.iter().copied().filter(|c| !c.threads_done).collect();
+    let keep_watching = lib.get_setting(KEY_KEEP_WATCHING).ok().flatten().as_deref() == Some("1");
+    let mut out = Threads::default();
+    if parents.is_empty() || (pending.is_empty() && !keep_watching) {
+        return Ok(out);
+    }
+    let mut guilds: Vec<&str> = parents.iter().map(|c| c.guild_id.as_str()).collect();
+    guilds.sort_unstable();
+    guilds.dedup();
+    for guild in guilds {
+        for t in client.active_threads(guild).await? {
+            if t.parent_id.as_deref().is_some_and(|p| parents.iter().any(|c| c.channel_id == p)) {
+                out.new += add_thread(lib, guild, &t).map_err(db)?;
+                out.open.push(t.id.clone());
+            }
+        }
+    }
+    for p in pending {
+        let mut before: Option<String> = None;
+        loop {
+            let (threads, more) = match client.archived_threads(&p.channel_id, before.as_deref()).await {
+                Ok(page) => page,
+                Err(e) if e.is_transient() || matches!(e, ApiError::Unauthorized) => return Err(e),
+                // A voice channel, or one whose old threads the bot may not list: nothing there.
+                Err(e) => {
+                    tracing::debug!(channel = %p.name, "no threads listed: {e}");
+                    break;
+                }
+            };
+            for t in &threads {
+                out.new += add_thread(lib, &p.guild_id, t).map_err(db)?;
+            }
+            before = threads.last().and_then(|t| t.thread_metadata.as_ref()).and_then(|m| m.archive_timestamp.clone());
+            if !more || before.is_none() {
+                break;
+            }
+        }
+        lib.conn().execute("UPDATE import_cursors SET threads_done = 1 WHERE channel_id = ?1", [&p.channel_id]).map_err(|e| ApiError::Network(e.to_string()))?;
+    }
+    Ok(out)
 }
 
 // ------------------------------------------------------------------ importing history
@@ -270,6 +427,13 @@ pub(crate) fn max_id<'a>(a: Option<&'a str>, b: &'a str) -> &'a str {
 
 /// Fetch one older page of a channel's history (resumes from the saved cursor).
 pub async fn backfill_page(lib: &Library, client: &Client, cur: &ChannelCursor) -> Result<PageOutcome, ApiError> {
+    if is_forum_kind(cur.kind) && cur.parent_id.is_none() {
+        // A forum has no messages of its own: its posts are threads, each with its own row.
+        lib.conn()
+            .execute("UPDATE import_cursors SET backfill_done = 1 WHERE channel_id = ?1", [&cur.channel_id])
+            .map_err(|e| ApiError::Network(e.to_string()))?;
+        return Ok(PageOutcome { messages: 0, queued: 0, done: true });
+    }
     let page = match &cur.oldest_seen_id {
         Some(id) => Page::Before(id),
         None => Page::Latest,
@@ -294,6 +458,9 @@ pub async fn backfill_page(lib: &Library, client: &Client, cur: &ChannelCursor) 
 
 /// Pick up messages posted since the last sync.
 pub async fn poll_new(lib: &Library, client: &Client, cur: &ChannelCursor) -> Result<usize, ApiError> {
+    if is_forum_kind(cur.kind) && cur.parent_id.is_none() {
+        return Ok(0);
+    }
     // A channel that was empty when its history was read has no newest message yet: start
     // from the very first one.
     let mut after = cur.newest_seen_id.clone().unwrap_or_else(|| "0".into());
@@ -380,11 +547,17 @@ fn api_failure(e: ApiError) -> Failure {
     }
 }
 
-/// Library folder for a channel, e.g. `Discord › #memes`.
+/// Library folder for a channel, e.g. `Discord › #memes`. A thread's or forum post's memes
+/// go into the folder of the channel it belongs to (one folder per thread would be hundreds).
 fn channel_folder(lib: &Library, channel_id: &str) -> Result<Option<i64>> {
     let name: Option<String> = lib
         .conn()
-        .query_row("SELECT name FROM import_cursors WHERE channel_id = ?1", [channel_id], |r| r.get(0))
+        .query_row(
+            "SELECT COALESCE((SELECT p.name FROM import_cursors p WHERE p.channel_id = c.parent_id), c.name)
+             FROM import_cursors c WHERE c.channel_id = ?1",
+            [channel_id],
+            |r| r.get(0),
+        )
         .optional()?;
     let root = lib.get_setting(KEY_FOLDER_ROOT)?.unwrap_or_else(|| "Discord".into());
     let channel = format!("#{}", name.filter(|n| !n.is_empty()).unwrap_or_else(|| channel_id.to_string()));
@@ -525,6 +698,12 @@ pub fn queue_uploads(lib: &Library) -> Result<usize> {
 
 /// Upload one item to the vault channel and remember where it went.
 pub async fn upload_item(lib: &Library, client: &Client, item_id: i64, limit_bytes: i64) -> Result<(), Failure> {
+    upload_item_with(lib, client, item_id, limit_bytes, None).await
+}
+
+/// [`upload_item`]; `copy` is a smaller version of the file to send in its place, for a meme
+/// over the upload limit. The library keeps the full file; the Discord copy is marked `shrunk`.
+pub async fn upload_item_with(lib: &Library, client: &Client, item_id: i64, limit_bytes: i64, copy: Option<&std::path::Path>) -> Result<(), Failure> {
     let settings = load_settings(lib).map_err(retry)?;
     let (Some(guild), Some(vault)) = (settings.guild_id, settings.vault_channel_id) else {
         return Err(Failure::Retry { error: "no vault channel chosen in Discord settings".into(), after_ms: Some(10 * 60 * 1000) });
@@ -540,30 +719,44 @@ pub async fn upload_item(lib: &Library, client: &Client, item_id: i64, limit_byt
         Ok(i) => i,
         Err(_) => return Ok(()),
     };
-    let Some(path) = item.summary.media_path.clone() else { return Ok(()) };
-    if item.size > limit_bytes {
-        return Err(Failure::Permanent {
-            error: format!("too big for Discord ({:.1} MB > {} MB limit) — kept local only", item.size as f64 / 1048576.0, limit_bytes / 1048576),
-        });
-    }
-    let name = if item.summary.source_name.is_empty() {
+    let Some(original) = item.summary.media_path.clone() else { return Ok(()) };
+    let mut name = if item.summary.source_name.is_empty() {
         format!("meme-{item_id}.{}", item.summary.ext)
     } else {
         item.summary.source_name.clone()
     };
+    let (path, size) = match copy {
+        Some(c) => {
+            // Named like the original, with the copy's own ending (a shrunk .mov is an .mp4).
+            if let Some(ext) = c.extension().and_then(|e| e.to_str()) {
+                name = std::path::Path::new(&name).with_extension(ext).to_string_lossy().into_owned();
+            }
+            let size = std::fs::metadata(c).map(|m| m.len() as i64).map_err(|e| retry(format!("the smaller copy is gone: {e}")))?;
+            (c.to_path_buf(), size)
+        }
+        None => (std::path::PathBuf::from(&original), item.size),
+    };
+    if size > limit_bytes {
+        return Err(Failure::Permanent { error: too_big(size, limit_bytes) });
+    }
     let tag = upload_tag(item_id, item.hash.as_deref());
 
     // A flaky connection can lose Discord's answer after the file already landed. Look for
     // that copy first so a retry never posts the meme twice.
-    if let Some(msg) = find_uploaded(client, &vault, &tag, &name, item.size).await? {
-        let a = matching_attachment(&msg, &tag, &name, item.size).ok_or_else(|| retry("Discord returned no attachment"))?;
-        return record_upload(lib, item_id, &guild, &msg, a);
+    if let Some(msg) = find_uploaded(client, &vault, &tag, &name, size).await? {
+        let a = matching_attachment(&msg, &tag, &name, size).ok_or_else(|| retry("Discord returned no attachment"))?;
+        return record_upload(lib, item_id, &guild, &msg, a, a.size < item.size);
     }
 
     let content = format!("-# {tag}");
-    let msg = client.upload(&vault, std::path::Path::new(&path), &name, &content, &nonce_for(&tag)).await.map_err(api_failure)?;
+    let msg = client.upload(&vault, &path, &name, &content, &nonce_for(&tag)).await.map_err(api_failure)?;
     let a = msg.attachments.first().ok_or_else(|| retry("Discord returned no attachment"))?;
-    record_upload(lib, item_id, &guild, &msg, a)
+    record_upload(lib, item_id, &guild, &msg, a, copy.is_some())
+}
+
+/// The message for a file over the upload limit.
+pub fn too_big(size: i64, limit_bytes: i64) -> String {
+    format!("too big for Discord ({:.1} MB, the limit is {} MB)", size as f64 / 1048576.0, limit_bytes / 1048576)
 }
 
 /// Marker put in the vault message (as small grey text) so the app can recognise its own
@@ -624,12 +817,12 @@ async fn find_uploaded(client: &Client, vault: &str, tag: &str, name: &str, size
     Ok(Some(keep))
 }
 
-fn record_upload(lib: &Library, item_id: i64, guild: &str, msg: &Message, a: &crate::client::Attachment) -> Result<(), Failure> {
+fn record_upload(lib: &Library, item_id: i64, guild: &str, msg: &Message, a: &crate::client::Attachment, shrunk: bool) -> Result<(), Failure> {
     lib.conn()
         .execute(
-            "INSERT OR IGNORE INTO discord_refs(item_id, guild_id, channel_id, message_id, attachment_id, filename, size, cdn_url, url_expires_at, origin, posted_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'uploaded', ?10)",
-            params![item_id, guild, msg.channel_id, msg.id, a.id, a.filename, a.size, a.url, url_expiry_ms(&a.url), now_ms()],
+            "INSERT OR IGNORE INTO discord_refs(item_id, guild_id, channel_id, message_id, attachment_id, filename, size, cdn_url, url_expires_at, origin, posted_at, shrunk)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'uploaded', ?10, ?11)",
+            params![item_id, guild, msg.channel_id, msg.id, a.id, a.filename, a.size, a.url, url_expiry_ms(&a.url), now_ms(), shrunk],
         )
         .map_err(retry)?;
     Ok(())

@@ -100,6 +100,8 @@
     <div class="tools">
       {#if store.view === "trash"}
         <button class="danger" disabled={!store.items.length} onclick={() => actions.emptyTrash()} title="Memes here are deleted for good after 30 days"><Icon name="trash" size={13} />Empty trash</button>
+      {:else if store.view === "local" && store.folderId == null && store.items.length}
+        <button class="ghost accent" onclick={() => actions.uploadMissing()} title="Send these to the vault now. Failed ones are tried again; files over the limit go up as a smaller copy"><Icon name="upload" size={13} />Upload now</button>
       {:else if store.view === "untagged" && store.items.length}
         <button class="ghost accent" onclick={() => (store.tagMode = true)} title="Go through these memes one by one and tag them (Shift+T)"><Icon name="tag" size={13} />Tag one by one</button>
       {/if}
