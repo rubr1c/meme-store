@@ -498,7 +498,7 @@ fn cut_part(ff: Option<&Ffmpeg>, mut fetched: meme_fetch::Fetched, part: meme_fe
             anyhow::bail!("ffmpeg is needed to keep only a part of a video");
         };
         let dst = src.with_extension("cut.mp4");
-        let edit = meme_media::edit::Edit { keep: vec![(part.start_ms, part.end_ms.unwrap_or(i64::MAX))], mute: false, crop: None, speed: 1.0 };
+        let edit = meme_media::edit::Edit { keep: vec![(part.start_ms, part.end_ms.unwrap_or(i64::MAX))], mute: false, crop: None, speed: 1.0, curve: vec![] };
         if let Err(e) = meme_media::edit::cut_video(ff, &src, &edit, &dst, |_| {}).with_context(|| format!("cutting out {}", part.label())) {
             let _ = std::fs::remove_file(&dst);
             remove_all(&fetched.files);

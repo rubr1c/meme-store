@@ -2,7 +2,7 @@
 //! frames. They keep their exact colours: each new frame stores only the pixels that changed, so
 //! its palette nearly always has room for all of them. Two or three frames are in memory at a time.
 
-use crate::edit::{clean_parts, Crop, Edit};
+use crate::edit::{clean_parts, Crop, Edit, Pace};
 use anyhow::{bail, Context, Result};
 use gif::{DisposalMethod, Encoder, Frame, Repeat};
 use image::{codecs::gif::GifDecoder, AnimationDecoder, RgbaImage};
@@ -42,7 +42,7 @@ pub fn cut_gif(src: &Path, edit: &Edit, dst: &Path, mut progress: impl FnMut(f32
     if parts.is_empty() {
         bail!("nothing is left to keep");
     }
-    let speed = if edit.speed.is_finite() { edit.speed.clamp(0.25, 4.0) } else { 1.0 };
+    let pace = Pace::of(edit, &parts);
     let total = parts.iter().map(|(a, b)| b - a).sum::<i64>() as f64;
     if let Some(p) = dst.parent() {
         std::fs::create_dir_all(p)?;
@@ -65,7 +65,7 @@ pub fn cut_gif(src: &Path, edit: &Edit, dst: &Path, mut progress: impl FnMut(f32
                 };
                 let at = played + start.max(a) - a;
                 // GIF time is counted in hundredths of a second.
-                let cs = |ms: i64| (ms as f64 / speed / 10.0).round() as i64;
+                let cs = |ms: i64| (pace.out_ms(ms as f64) / 10.0).round() as i64;
                 let w = match &mut out {
                     Some(w) => w,
                     None => out.insert(Writer::new(BufWriter::new(File::create(dst)?), pic.width(), pic.height())?),
@@ -209,7 +209,7 @@ mod tests {
         frames(p).unwrap().map(|f| f.unwrap()).collect()
     }
     fn edit(keep: &[(i64, i64)], speed: f64, crop: Option<Crop>) -> Edit {
-        Edit { keep: keep.to_vec(), mute: false, crop, speed }
+        Edit { keep: keep.to_vec(), mute: false, crop, speed, curve: vec![] }
     }
     /// What shows at `ms`.
     fn at(s: &Shown, ms: i64) -> &RgbaImage {
@@ -300,6 +300,23 @@ mod tests {
         cut_gif(&out, &edit(&[(0, 500)], 4.0, None), &dir.path().join("fast.gif"), |_| {}).unwrap();
         let fast = all(&dir.path().join("fast.gif"));
         assert!(fast.len() < 20 && (120..=140).contains(&fast.last().unwrap().1), "{} frames", fast.len());
+
+        // A curve: 1x for the first half second, then up to 4x by 1.5 s and 4x from there.
+        let curved = Edit { curve: vec![(500, 1.0), (1500, 4.0)], ..edit(&[(0, 2000)], 1.0, None) };
+        cut_gif(&src, &curved, &out, |_| {}).unwrap();
+        let after = all(&out);
+        let pace = Pace::of(&curved, &[(0, 2000)]);
+        let len = pace.total_ms();
+        assert!((1150.0..1220.0).contains(&len), "{len} ms");
+        assert_eq!(after.last().unwrap().1, (len / 10.0).round() as i64 * 10);
+        for old in [50, 250, 450, 650, 850, 1050] {
+            let new = pace.out_ms(old as f64).round() as i64;
+            assert!(at(&after, new) == at(&before, old), "{old} ms of the GIF should show at {new} ms");
+        }
+        // The slow start shows each picture for 100 ms, the fast end for a quarter of that.
+        assert_eq!(after.iter().filter(|f| f.1 <= 500).count(), 5);
+        let last = after.last().unwrap();
+        assert!((20..=30).contains(&(last.1 - last.0)), "{} ms", last.1 - last.0);
 
         cut_gif(&src, &edit(&[(0, 2000)], 1.0, Some(Crop { x: 11, y: 9, w: 30, h: 13 })), &out, |_| {}).unwrap();
         let after = all(&out);

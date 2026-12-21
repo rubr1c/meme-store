@@ -98,6 +98,137 @@ pub struct Edit {
     pub crop: Option<Crop>,
     /// 0.25..=4; 1 = as it was.
     pub speed: f64,
+    /// A speed that changes along the video: points of (ms in the original, speed), with a
+    /// smooth rise or fall between two points and the same speed before the first and after the
+    /// last. Empty: `speed` everywhere. With points, `speed` is not used.
+    pub curve: Vec<(i64, f64)>,
+}
+
+/// The slowest and the fastest an edit plays.
+pub const SLOWEST: f64 = 0.25;
+pub const FASTEST: f64 = 4.0;
+
+/// The speed at `ms` of the original. `points` are (ms, ln of the speed), in order.
+fn speed_at(points: &[(f64, f64)], ms: f64) -> f64 {
+    let i = points.partition_point(|p| p.0 <= ms);
+    if i == 0 {
+        return points[0].1.exp();
+    }
+    if i == points.len() {
+        return points[i - 1].1.exp();
+    }
+    let ((t0, v0), (t1, v1)) = (points[i - 1], points[i]);
+    let u = ((ms - t0) / (t1 - t0).max(1e-9)).clamp(0.0, 1.0);
+    // Eases out of one point and into the next (the editor draws the same line).
+    (v0 + (v1 - v0) * u * u * (3.0 - 2.0 * u)).exp()
+}
+
+/// How the time of the joined clips becomes the time of the result: stretches that each play
+/// at one speed. A curve is followed in small steps (a new stretch for every 2% of speed).
+#[derive(Debug, Clone)]
+pub struct Pace {
+    steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Step {
+    /// Where it starts in the joined clips and how long it is there, in ms.
+    at: f64,
+    len: f64,
+    /// Where it starts in the result, in ms.
+    out: f64,
+    speed: f64,
+}
+
+impl Pace {
+    /// More steps than this make ffmpeg's command line too long.
+    const MOST: usize = 250;
+
+    /// `parts` are the clips as `clean_parts` gives them.
+    pub fn of(edit: &Edit, parts: &[(i64, i64)]) -> Pace {
+        let ok = |v: f64| if v.is_finite() { v.clamp(SLOWEST, FASTEST) } else { 1.0 };
+        let mut points: Vec<(f64, f64)> = edit.curve.iter().map(|(t, v)| (*t as f64, ok(*v).ln())).collect();
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let joined = parts.iter().map(|(a, b)| (b - a) as f64).sum::<f64>();
+        if points.is_empty() {
+            return Pace { steps: vec![Step { at: 0.0, len: joined, out: 0.0, speed: ok(edit.speed) }] };
+        }
+        let mut within = 0.02f64;
+        loop {
+            let steps = Self::follow(&points, parts, within.ln_1p());
+            if steps.len() <= Self::MOST {
+                return Pace { steps };
+            }
+            within *= 1.5;
+        }
+    }
+
+    fn follow(points: &[(f64, f64)], parts: &[(i64, i64)], within: f64) -> Vec<Step> {
+        // (start, length, time it takes, the speed it began with)
+        let mut raw: Vec<(f64, f64, f64, f64)> = Vec::new();
+        let mut pos = 0.0;
+        for &(a, b) in parts {
+            let mut t = a as f64;
+            while t < b as f64 {
+                let dt = (b as f64 - t).min(10.0);
+                let speed = speed_at(points, t + dt / 2.0);
+                match raw.last_mut() {
+                    Some(last) if (speed / last.3).ln().abs() <= within => {
+                        last.1 += dt;
+                        last.2 += dt / speed;
+                    }
+                    _ => raw.push((pos, dt, dt / speed, speed)),
+                }
+                pos += dt;
+                t += dt;
+            }
+        }
+        let mut out = 0.0;
+        raw.into_iter()
+            .map(|(at, len, takes, _)| {
+                let step = Step { at, len, out, speed: len / takes };
+                out += takes;
+                step
+            })
+            .collect()
+    }
+
+    /// The one speed, if it is the same everywhere.
+    pub fn flat(&self) -> Option<f64> {
+        (self.steps.len() == 1).then(|| self.steps[0].speed)
+    }
+
+    /// How long the result is, in ms.
+    pub fn total_ms(&self) -> f64 {
+        self.steps.last().map_or(0.0, |s| s.out + s.len / s.speed)
+    }
+
+    /// When `ms` of the joined clips plays in the result.
+    pub fn out_ms(&self, ms: f64) -> f64 {
+        let i = self.steps.partition_point(|s| s.at <= ms).max(1) - 1;
+        let s = self.steps[i];
+        s.out + (ms - s.at).clamp(0.0, s.len) / s.speed
+    }
+
+    /// What of the joined clips plays at `ms` of the result.
+    pub fn source_ms(&self, ms: f64) -> f64 {
+        let i = self.steps.partition_point(|s| s.out <= ms).max(1) - 1;
+        let s = self.steps[i];
+        s.at + ((ms - s.out) * s.speed).clamp(0.0, s.len)
+    }
+
+    /// The ffmpeg filter that gives every frame its new time.
+    fn setpts(&self) -> String {
+        let last = self.steps.len() - 1;
+        let terms: Vec<String> = self
+            .steps
+            .iter()
+            .enumerate()
+            // The last step is left open, for frames a hair past the end.
+            .map(|(i, s)| format!("clip(T-{:.3}\\,0\\,{:.3})*{:.6}", s.at / 1000.0, if i == last { s.len / 1000.0 + 60.0 } else { s.len / 1000.0 }, 1.0 / s.speed))
+            .collect();
+        format!("setpts='({})/TB'", terms.join("+"))
+    }
 }
 
 /// `atempo` only goes from 0.5 to 2 per step, so chain steps for other speeds.
@@ -125,15 +256,20 @@ pub fn cut_video(ff: &Ffmpeg, src: &Path, edit: &Edit, dst: &Path, mut progress:
     if parts.is_empty() {
         bail!("nothing is left to keep");
     }
-    let speed = if edit.speed.is_finite() { edit.speed.clamp(0.25, 4.0) } else { 1.0 };
-    let sped = (speed - 1.0).abs() > 0.001;
+    let pace = Pace::of(edit, &parts);
+    let curved = pace.flat().is_none();
+    let speed = pace.flat().unwrap_or(1.0);
+    let sped = curved || (speed - 1.0).abs() > 0.001;
     let crop = edit.crop;
     let audio = !edit.mute && has_audio(ff, src)?;
-    let total_ms = (parts.iter().map(|(a, b)| b - a).sum::<i64>() as f64 / speed).max(1.0);
+    let total_ms = pace.total_ms().max(1.0);
     let cap = bitrate_cap(ff, src, audio);
     if let Some(p) = dst.parent() {
         std::fs::create_dir_all(p)?;
     }
+    // Along a curve the sound is made first, as a file of its own (see stretch.rs).
+    let sound = if curved && audio { Some(curved_sound(ff, src, &parts, &pace, dst)?) } else { None };
+    let rate = if curved { frame_rate(ff, src) } else { 0.0 };
 
     let n = parts.len();
     let done = run_with_progress(ff, total_ms, &mut progress, |cmd, fix| {
@@ -142,6 +278,9 @@ pub fn cut_video(ff: &Ffmpeg, src: &Path, edit: &Edit, dst: &Path, mut progress:
                 cmd.args(["-bsf:v", bsf]);
             }
             cmd.args(["-ss", &secs(a), "-t", &secs(b - a), "-i"]).arg(src);
+        }
+        if let Some(wav) = &sound {
+            cmd.arg("-i").arg(wav);
         }
         if n == 1 && crop.is_none() && !sped {
             cmd.args(["-map", "0:v:0"]);
@@ -156,12 +295,12 @@ pub fn cut_video(ff: &Ffmpeg, src: &Path, edit: &Edit, dst: &Path, mut progress:
             } else {
                 for i in 0..n {
                     graph.push_str(&format!("[{i}:v:0]"));
-                    if audio {
+                    if audio && !curved {
                         graph.push_str(&format!("[{i}:a:0]"));
                     }
                 }
-                graph.push_str(&format!("concat=n={n}:v=1:a={}[vj]", u8::from(audio)));
-                if audio {
+                graph.push_str(&format!("concat=n={n}:v=1:a={}[vj]", u8::from(audio && !curved)));
+                if audio && !curved {
                     graph.push_str("[aj]");
                 }
                 graph.push(';');
@@ -171,19 +310,26 @@ pub fn cut_video(ff: &Ffmpeg, src: &Path, edit: &Edit, dst: &Path, mut progress:
             if let Some(c) = crop {
                 vf.push(c.filter());
             }
-            if sped {
+            if curved {
+                // Fast parts would keep every frame and slow parts would have too few: back to
+                // the video's own frame rate.
+                vf.push(pace.setpts());
+                vf.push(format!("fps=fps={rate:.3}"));
+            } else if sped {
                 vf.push(format!("setpts=PTS/{speed:.4}"));
             }
             // The frames come out of the decoder upright, but a phone clip's "rotate" tag
             // rides along through the graph and would turn the edit sideways: drop it.
             vf.push("sidedata=delete:type=DISPLAYMATRIX".into());
             graph.push_str(&format!("{vin}{}[v]", vf.join(",")));
-            if audio {
+            if audio && !curved {
                 let af = if sped { atempo(speed) } else { "anull".into() };
                 graph.push_str(&format!(";{ain}{af}[a]"));
             }
             cmd.args(["-filter_complex", &graph, "-map", "[v]"]);
-            if audio {
+            if sound.is_some() {
+                cmd.args(["-map", &format!("{n}:a:0")]);
+            } else if audio {
                 cmd.args(["-map", "[a]"]);
             }
         }
@@ -199,10 +345,66 @@ pub fn cut_video(ff: &Ffmpeg, src: &Path, edit: &Edit, dst: &Path, mut progress:
         }
         cmd.args(["-movflags", "+faststart"]).arg(dst);
     });
+    if let Some(wav) = &sound {
+        let _ = std::fs::remove_file(wav);
+    }
     if done.is_err() {
         let _ = std::fs::remove_file(dst);
     }
     done
+}
+
+/// The video's frames per second (30 if ffprobe can't tell), at most 60.
+fn frame_rate(ff: &Ffmpeg, path: &Path) -> f64 {
+    let rate = command(&ff.ffprobe)
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .ok()
+        .and_then(|out| {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let (n, d) = text.split_once('/')?;
+            Some(n.parse::<f64>().ok()? / d.parse::<f64>().ok()?)
+        })
+        .filter(|r| r.is_finite() && *r >= 1.0)
+        .unwrap_or(30.0);
+    rate.min(60.0)
+}
+
+/// The sound of the joined clips, played along the curve: a WAV file next to `dst`.
+fn curved_sound(ff: &Ffmpeg, src: &Path, parts: &[(i64, i64)], pace: &Pace, dst: &Path) -> Result<std::path::PathBuf> {
+    use crate::stretch;
+    let (raw, wav) = (dst.with_extension("sound.raw"), dst.with_extension("sound.wav"));
+    // Every clip's sound is made exactly as long as the clip, so it lines up with the picture.
+    let mut cmd = command(&ff.ffmpeg);
+    cmd.args(["-v", "error", "-y", "-nostdin"]);
+    let mut graph = String::new();
+    for (i, &(a, b)) in parts.iter().enumerate() {
+        cmd.args(["-vn", "-ss", &secs(a), "-t", &secs(b - a), "-i"]).arg(src);
+        let d = secs(b - a);
+        graph.push_str(&format!("[{i}:a:0]aresample={},apad=whole_dur={d},atrim=0:{d}[p{i}];", stretch::RATE));
+    }
+    for i in 0..parts.len() {
+        graph.push_str(&format!("[p{i}]"));
+    }
+    graph.push_str(&format!("concat=n={}:v=0:a=1[a]", parts.len()));
+    cmd.args(["-filter_complex", &graph, "-map", "[a]", "-ac", "2", "-ar", &stretch::RATE.to_string(), "-f", "s16le"]).arg(&raw);
+    let out = cmd.output().context("running ffmpeg")?;
+    let made = (|| {
+        if !out.status.success() {
+            bail!("ffmpeg failed: {}", String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or_default());
+        }
+        let input: Vec<i16> = std::fs::read(&raw)?.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        let frames = (pace.total_ms() / 1000.0 * stretch::RATE as f64).round() as usize;
+        let mut file = std::io::BufWriter::new(std::fs::File::create(&wav)?);
+        std::io::Write::write_all(&mut file, &stretch::wav_header(2, frames))?;
+        stretch::stretch(&input, 2, frames, |secs| pace.source_ms(secs * 1000.0) / 1000.0, file)
+    })();
+    let _ = std::fs::remove_file(&raw);
+    if made.is_err() {
+        let _ = std::fs::remove_file(&wav);
+    }
+    made.map(|()| wav)
 }
 
 /// Run ffmpeg with what `args` adds, telling `progress` (0.0..=1.0) how far it is. If a phone
@@ -346,7 +548,7 @@ mod tests {
         // Two parts joined: 2 s + 2 s, with sound.
         let out = dir.path().join("cut.mp4");
         let mut seen = Vec::new();
-        cut_video(&ff, &src, &Edit { keep: vec![(6000, 8000), (1000, 3000)], mute: false, crop: None, speed: 1.0 }, &out, |p| seen.push(p)).unwrap();
+        cut_video(&ff, &src, &Edit { keep: vec![(6000, 8000), (1000, 3000)], mute: false, crop: None, speed: 1.0, curve: vec![] }, &out, |p| seen.push(p)).unwrap();
         let d = probe_video(&ff, &out).unwrap().duration_ms.unwrap();
         assert!((3900..=4150).contains(&d), "joined length {d} ms");
         assert!(has_audio(&ff, &out).unwrap());
@@ -355,14 +557,14 @@ mod tests {
 
         // A trim without the sound.
         let out = dir.path().join("trim.mp4");
-        cut_video(&ff, &src, &Edit { keep: vec![(2500, 7500)], mute: true, crop: None, speed: 1.0 }, &out, |_| {}).unwrap();
+        cut_video(&ff, &src, &Edit { keep: vec![(2500, 7500)], mute: true, crop: None, speed: 1.0, curve: vec![] }, &out, |_| {}).unwrap();
         let d = probe_video(&ff, &out).unwrap().duration_ms.unwrap();
         assert!((4900..=5100).contains(&d), "trimmed length {d} ms");
         assert!(!has_audio(&ff, &out).unwrap());
 
         // Nothing kept is an error, and leaves no file behind.
         let out = dir.path().join("none.mp4");
-        assert!(cut_video(&ff, &src, &Edit { keep: vec![(20_000, 30_000)], mute: false, crop: None, speed: 1.0 }, &out, |_| {}).is_err());
+        assert!(cut_video(&ff, &src, &Edit { keep: vec![(20_000, 30_000)], mute: false, crop: None, speed: 1.0, curve: vec![] }, &out, |_| {}).is_err());
         assert!(!out.exists());
     }
 
@@ -379,17 +581,17 @@ mod tests {
         };
 
         let out = dir.path().join("one.mp4");
-        cut_video(&ff, &src, &Edit { keep: vec![(0, 2000)], mute: false, crop: Some(Crop { x: 101, y: 51, w: 201, h: 99 }), speed: 1.0 }, &out, |_| {}).unwrap();
+        cut_video(&ff, &src, &Edit { keep: vec![(0, 2000)], mute: false, crop: Some(Crop { x: 101, y: 51, w: 201, h: 99 }), speed: 1.0, curve: vec![] }, &out, |_| {}).unwrap();
         assert_eq!(size(&out), (200, 98), "even sizes");
 
         let out = dir.path().join("two.mp4");
-        cut_video(&ff, &src, &Edit { keep: vec![(0, 1000), (5000, 6000)], mute: false, crop: Some(Crop { x: 0, y: 0, w: 360, h: 360 }), speed: 1.0 }, &out, |_| {}).unwrap();
+        cut_video(&ff, &src, &Edit { keep: vec![(0, 1000), (5000, 6000)], mute: false, crop: Some(Crop { x: 0, y: 0, w: 360, h: 360 }), speed: 1.0, curve: vec![] }, &out, |_| {}).unwrap();
         assert_eq!(size(&out), (360, 360));
         assert!(has_audio(&ff, &out).unwrap());
 
         // A box past the edge is pulled back inside the picture.
         let out = dir.path().join("edge.mp4");
-        cut_video(&ff, &src, &Edit { keep: vec![(0, 1000)], mute: true, crop: Some(Crop { x: 600, y: 300, w: 900, h: 100 }), speed: 1.0 }, &out, |_| {}).unwrap();
+        cut_video(&ff, &src, &Edit { keep: vec![(0, 1000)], mute: true, crop: Some(Crop { x: 600, y: 300, w: 900, h: 100 }), speed: 1.0, curve: vec![] }, &out, |_| {}).unwrap();
         assert_eq!(size(&out), (640, 100));
     }
 
@@ -421,10 +623,10 @@ mod tests {
         };
         assert!(shown(&src).ends_with("90"), "sample is tagged: {}", shown(&src));
         for (name, edit) in [
-            ("joined.mp4", Edit { keep: vec![(0, 1000), (3000, 4000)], mute: false, crop: None, speed: 1.0 }),
-            ("cropped.mp4", Edit { keep: vec![(0, 1000)], mute: false, crop: Some(Crop { x: 0, y: 0, w: 360, h: 320 }), speed: 1.0 }),
-            ("fast.mp4", Edit { keep: vec![(0, 2000)], mute: true, crop: None, speed: 2.0 }),
-            ("trimmed.mp4", Edit { keep: vec![(1000, 2000)], mute: false, crop: None, speed: 1.0 }),
+            ("joined.mp4", Edit { keep: vec![(0, 1000), (3000, 4000)], mute: false, crop: None, speed: 1.0, curve: vec![] }),
+            ("cropped.mp4", Edit { keep: vec![(0, 1000)], mute: false, crop: Some(Crop { x: 0, y: 0, w: 360, h: 320 }), speed: 1.0, curve: vec![] }),
+            ("fast.mp4", Edit { keep: vec![(0, 2000)], mute: true, crop: None, speed: 2.0, curve: vec![] }),
+            ("trimmed.mp4", Edit { keep: vec![(1000, 2000)], mute: false, crop: None, speed: 1.0, curve: vec![] }),
         ] {
             let out = dir.path().join(name);
             cut_video(&ff, &src, &edit, &out, |_| {}).unwrap();
@@ -443,19 +645,119 @@ mod tests {
         let len = |p: &Path| probe_video(&ff, p).unwrap().duration_ms.unwrap();
 
         let out = dir.path().join("fast.mp4");
-        cut_video(&ff, &src, &Edit { keep: vec![(0, 4000), (6000, 8000)], mute: false, crop: None, speed: 2.0 }, &out, |_| {}).unwrap();
+        cut_video(&ff, &src, &Edit { keep: vec![(0, 4000), (6000, 8000)], mute: false, crop: None, speed: 2.0, curve: vec![] }, &out, |_| {}).unwrap();
         assert!((2900..=3150).contains(&len(&out)), "6 s at 2x: {} ms", len(&out));
         assert!(has_audio(&ff, &out).unwrap());
 
         let out = dir.path().join("slow.mp4");
-        cut_video(&ff, &src, &Edit { keep: vec![(0, 2000)], mute: false, crop: None, speed: 0.5 }, &out, |_| {}).unwrap();
+        cut_video(&ff, &src, &Edit { keep: vec![(0, 2000)], mute: false, crop: None, speed: 0.5, curve: vec![] }, &out, |_| {}).unwrap();
         assert!((3900..=4150).contains(&len(&out)), "2 s at 0.5x: {} ms", len(&out));
 
         // Clips may repeat footage, in any order.
         let out = dir.path().join("again.mp4");
-        cut_video(&ff, &src, &Edit { keep: vec![(5000, 6000), (0, 1000), (5000, 6000)], mute: false, crop: None, speed: 1.0 }, &out, |_| {}).unwrap();
+        cut_video(&ff, &src, &Edit { keep: vec![(5000, 6000), (0, 1000), (5000, 6000)], mute: false, crop: None, speed: 1.0, curve: vec![] }, &out, |_| {}).unwrap();
         assert!((2900..=3150).contains(&len(&out)), "three 1 s clips: {} ms", len(&out));
         assert_eq!(atempo(4.0), "atempo=2,atempo=2.0000");
+    }
+
+    #[test]
+    fn a_curve_is_followed_in_steps() {
+        let edit = |curve: Vec<(i64, f64)>| Edit { keep: vec![], mute: false, crop: None, speed: 2.0, curve };
+        // No points: the one speed.
+        let pace = Pace::of(&edit(vec![]), &[(0, 4000)]);
+        assert_eq!((pace.flat(), pace.total_ms()), (Some(2.0), 2000.0));
+        // Points all at one speed are flat too, and `speed` is not used.
+        let pace = Pace::of(&edit(vec![(0, 1.0), (4000, 1.0)]), &[(0, 4000)]);
+        assert_eq!((pace.flat(), pace.total_ms()), (Some(1.0), 4000.0));
+
+        // 1x until 1 s, a smooth rise to 4x at 3 s, 4x after it.
+        let pace = Pace::of(&edit(vec![(3000, 4.0), (1000, 1.0)]), &[(0, 5000)]);
+        assert!(pace.flat().is_none());
+        assert!((pace.out_ms(1000.0) - 1000.0).abs() < 2.0);
+        // Half way up (in steps of speed) it plays at 2x.
+        assert!((speed_at(&[(1000.0, 0.0), (3000.0, 4f64.ln())], 2000.0) - 2.0).abs() < 1e-9);
+        // The rise takes as long as going through it at every speed on the way.
+        let rise: f64 = (0..2000).map(|i| 1.0 / speed_at(&[(1000.0, 0.0), (3000.0, 4f64.ln())], 1000.5 + i as f64)).sum();
+        assert!((pace.out_ms(3000.0) - 1000.0 - rise).abs() < 1.0);
+        assert!((pace.total_ms() - (1000.0 + rise + 500.0)).abs() < 1.0);
+        // There and back gives the same place, and it never runs backwards.
+        let mut before = -1.0;
+        for ms in (0..=5000).step_by(7) {
+            let out = pace.out_ms(ms as f64);
+            assert!(out > before && (pace.source_ms(out) - ms as f64).abs() < 0.01, "{ms}");
+            before = out;
+        }
+        // The speed follows the footage: a clip from the fast end plays fast wherever it is put.
+        let pace = Pace::of(&edit(vec![(3000, 4.0), (1000, 1.0)]), &[(4000, 5000), (0, 1000)]);
+        assert!((pace.out_ms(1000.0) - 250.0).abs() < 0.01 && (pace.total_ms() - 1250.0).abs() < 0.01);
+        // A wild curve is followed in bigger steps, so the command for ffmpeg stays short.
+        let wild: Vec<(i64, f64)> = (0..400).map(|i| (i * 150, if i % 2 == 0 { 0.25 } else { 4.0 })).collect();
+        let pace = Pace::of(&edit(wild), &[(0, 60_000)]);
+        assert!(pace.steps.len() <= Pace::MOST && pace.setpts().len() < 12_000, "{} steps", pace.steps.len());
+        // Speeds outside 0.25x to 4x are pulled in.
+        assert_eq!(Pace::of(&edit(vec![(0, 99.0)]), &[(0, 4000)]).total_ms(), 1000.0);
+    }
+
+    /// When the picture turns white and when the tone starts in `p`, in ms.
+    fn turn_and_tone(ff: &Ffmpeg, p: &Path) -> (f64, f64) {
+        let out = command(&ff.ffmpeg)
+            .args(["-v", "info", "-nostats", "-i"])
+            .arg(p)
+            .args(["-vf", "blackdetect=d=0.2:pix_th=0.3", "-af", "silencedetect=n=-30dB:d=0.2", "-f", "null", "-"])
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stderr).to_string();
+        let after = |key: &str| -> f64 {
+            let rest = log.split(key).nth(1).unwrap_or_else(|| panic!("no {key} in {log}"));
+            rest.split_whitespace().next().unwrap().parse::<f64>().unwrap() * 1000.0
+        };
+        (after("black_end:"), after("silence_end: "))
+    }
+
+    #[test]
+    fn along_a_curve_the_sound_stays_with_the_picture() {
+        let Some(ff) = ffmpeg() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        // Black and silent for 7 s, then white with a tone for 3 s.
+        let src = dir.path().join("turn.mp4");
+        let ok = command(&ff.ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=black:s=320x240:r=30:d=7", "-f", "lavfi", "-i", "color=white:s=320x240:r=30:d=3"])
+            .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=10"])
+            .args(["-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a]volume=0:enable='lt(t,7)'[a]", "-map", "[v]", "-map", "[a]"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let (turn, tone) = turn_and_tone(&ff, &src);
+        assert!((turn - 7000.0).abs() < 50.0 && (tone - 7000.0).abs() < 50.0, "the test video: {turn} {tone}");
+
+        // Up to 4x and back down before the turn, slow motion across it; over two clips.
+        let edit = Edit {
+            keep: vec![(500, 4000), (4500, 10_000)],
+            mute: false,
+            crop: None,
+            speed: 1.0,
+            curve: vec![(1000, 1.0), (2500, 4.0), (3500, 4.0), (5500, 1.0), (6500, 0.5), (8000, 0.5), (9000, 2.0)],
+        };
+        let pace = Pace::of(&edit, &[(500, 4000), (4500, 10_000)]);
+        let out = dir.path().join("curved.mp4");
+        cut_video(&ff, &src, &edit, &out, |_| {}).unwrap();
+        let want = pace.out_ms(3500.0 + 2500.0);
+        let (turn, tone) = turn_and_tone(&ff, &out);
+        assert!((turn - want).abs() < 50.0, "the picture turns at {turn}, not {want}");
+        assert!((tone - want).abs() < 50.0, "the tone starts at {tone}, not {want}");
+        let len = probe_video(&ff, &out).unwrap().duration_ms.unwrap() as f64;
+        assert!((len - pace.total_ms()).abs() < 80.0, "{len} ms, not {}", pace.total_ms());
+        assert!(!out.with_extension("sound.wav").exists() && !out.with_extension("sound.raw").exists());
+
+        // Without sound it needs no sound file at all.
+        cut_video(&ff, &src, &Edit { mute: true, ..edit }, &out, |_| {}).unwrap();
+        assert!(!has_audio(&ff, &out).unwrap());
+        let len = probe_video(&ff, &out).unwrap().duration_ms.unwrap() as f64;
+        assert!((len - pace.total_ms()).abs() < 80.0, "{len} ms, not {}", pace.total_ms());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 // without the Rust backend. Not part of the production build.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
+import { playLength } from "../src/lib/speedCurve";
 
 type Item = {
   id: number; kind: string; ext: string; width: number | null; height: number | null; duration_ms: number | null;
@@ -448,7 +449,10 @@ mockIPC(
           emit("edit-progress", { id: args.id, progress: Math.min(1, p) });
         }
         const id = Math.max(...items.map((i) => i.id)) + 1;
-        const ms = args.keep.reduce((s: number, [a, b]: [number, number]) => s + b - a, 0) / (args.speed ?? 1);
+        const points = (args.curve ?? []).map(([t, v]: [number, number]) => ({ t, v }));
+        const ms = points.length
+          ? playLength(args.keep.map(([a, b]: [number, number]) => ({ a, b })), points)
+          : args.keep.reduce((s: number, [a, b]: [number, number]) => s + b - a, 0) / (args.speed ?? 1);
         items.push({ ...src, id, source_name: src.source_name.replace(/\.\w+$/, "") + ` (edited).${src.ext}`, duration_ms: ms, folders: [...src.folders], tags: src.tags.map((t) => ({ ...t })), size: Math.round(src.size * 0.5) });
         if (args.replace) trashed.set(args.id, Date.now());
         return { id, replaced: args.replace };

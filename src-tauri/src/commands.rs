@@ -711,7 +711,8 @@ pub async fn edit_source(state: State<'_, AppState>, id: i64) -> CmdResult<Strin
     Ok(crate::gifs::meme_as_mp4(&state, id).await?.to_string_lossy().into_owned())
 }
 
-/// Cut a video or GIF meme down to the `keep` parts (ms) and save it as a new meme with the original's
+/// Cut a video or GIF meme down to the `keep` parts (ms), at one `speed` or along a `curve` of
+/// (ms in the original, speed) points, and save it as a new meme with the original's
 /// folders and tags. With `replace` the original goes to the trash. The new file uploads to
 /// the vault like any new meme. Emits `edit-progress` {id, progress} while ffmpeg works.
 #[tauri::command]
@@ -723,6 +724,7 @@ pub async fn edit_video(
     mute: bool,
     crop: Option<[u32; 4]>,
     speed: Option<f64>,
+    curve: Option<Vec<(i64, f64)>>,
     replace: bool,
 ) -> CmdResult<EditResult> {
     use tauri::Emitter;
@@ -744,6 +746,7 @@ pub async fn edit_video(
             mute,
             crop: crop.map(|[x, y, w, h]| meme_media::edit::Crop { x, y, w, h }),
             speed: speed.unwrap_or(1.0),
+            curve: curve.unwrap_or_default(),
         };
         let tell = |p: f32| {
             if p - last >= 0.02 || p >= 1.0 {

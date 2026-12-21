@@ -163,7 +163,7 @@ export const api = {
   restoreItems: (ids: number[]) => invoke<number>("restore_items", { ids }),
   emptyTrash: () => invoke<number>("empty_trash"),
   /** Copy so it fits Discord's limit: the file, or a shrunk copy of it. */
-  editVideo: (id: number, edit: { keep: [number, number][]; mute: boolean; crop: [number, number, number, number] | null; speed: number }, replace: boolean) =>
+  editVideo: (id: number, edit: { keep: [number, number][]; mute: boolean; crop: [number, number, number, number] | null; speed: number; curve?: [number, number][] | null }, replace: boolean) =>
     invoke<{ id: number; replaced: boolean }>("edit_video", { id, ...edit, replace }),
   /** What the editor plays for a GIF: an MP4 made from it. */
   editSource: (id: number) => invoke<string>("edit_source", { id }),

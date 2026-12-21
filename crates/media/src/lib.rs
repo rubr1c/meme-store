@@ -11,6 +11,7 @@ pub mod gifedit;
 pub mod gifmp4;
 pub mod shrink;
 pub mod sound;
+pub mod stretch;
 
 pub const THUMB_SIZE: u32 = 512;
 

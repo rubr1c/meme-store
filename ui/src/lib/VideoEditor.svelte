@@ -4,10 +4,13 @@
   import Icon from "./Icon.svelte";
   import { store, toast, confirm } from "./store.svelte";
   import { api, fileSrc, displayName, type ItemDetail } from "./api";
+  import { speedAt, playLength, SLOWEST, FASTEST, type SpeedPoint } from "./speedCurve";
 
   // A small clip editor in the style of Medal / CapCut. The video is a clip on the timeline:
   // drag its ends to trim, split it at the playhead (S) and delete clips (Del); the rest closes
-  // up. Crop with the handles on the picture; speed and sound in the side panel. Nothing is
+  // up. Crop with the handles on the picture; speed and sound in the side panel. The speed is
+  // one number, or a curve under the clips: points of (time in the original, speed) that are
+  // dragged up and down, so the speed stays with the footage when clips are cut. Nothing is
   // written until Save: ffmpeg then renders the clips (see crates/media/src/edit.rs). A GIF plays
   // here as an MP4 made from it, but the edit is cut from the GIF itself (gifedit.rs).
   let { id }: { id: number } = $props();
@@ -27,6 +30,10 @@
     { label: "4:5", r: 4 / 5 },
   ];
   const SPEEDS = [0.5, 1, 1.5, 2, 3, 4];
+  /** The speed curve's lane: its height, and the room above 4x and below 0.25x. */
+  const CURVE_H = 104;
+  const CURVE_PAD = 10;
+  const GRID = [4, 2, 1, 0.5, 0.25];
 
   let item = $state<ItemDetail | null>(null);
   let video = $state<HTMLVideoElement>();
@@ -50,6 +57,10 @@
   let selected = $state<number | null>(null);
   let mute = $state(false);
   let speed = $state(1);
+  /** The speed curve's points in order of time, or null for one speed. */
+  let curve = $state<SpeedPoint[] | null>(null);
+  /** The point being dragged (its place in `curve`). */
+  let held = $state<number | null>(null);
   let crop = $state<Box>({ ...FULL });
   let ratio = $state<number | "orig" | null>(null);
   /** While dragging a clip's left end: how far (px) the clips from `i` on are pushed, so the
@@ -76,9 +87,34 @@
   let laneW = $derived(Math.max(total, dur) * pps);
   let cropped = $derived(crop.x > 0.001 || crop.y > 0.001 || crop.w < 0.999 || crop.h < 0.999);
   let cropPx = $derived({ w: Math.round((crop.w * vw) / 2) * 2, h: Math.round((crop.h * vh) / 2) * 2 });
-  let changed = $derived(
-    mute || cropped || speed !== 1 || clips.length !== 1 || (clips[0] && (clips[0].a > 0.01 || clips[0].b < dur - 0.01)),
-  );
+  let sped = $derived(curve ? curve.some((p) => p.v !== 1) : speed !== 1);
+  let changed = $derived(mute || cropped || sped || clips.length !== 1 || (clips[0] && (clips[0].a > 0.01 || clips[0].b < dur - 0.01)));
+  /** How long the result plays. */
+  let outLen = $derived(curve ? playLength(clips, curve) : total / speed);
+  /** The curve's line over each clip, and the points that lie in a clip. */
+  let lines = $derived.by(() => {
+    if (!curve) return [];
+    const pts = curve;
+    return clips.map((c, i) => {
+      const w = (c.b - c.a) * pps;
+      const n = Math.max(2, Math.min(4000, Math.ceil(w / 3)));
+      let d = "";
+      for (let k = 0; k <= n; k++) {
+        const t = c.a + ((c.b - c.a) * k) / n;
+        d += `${k ? "L" : "M"}${((w * k) / n).toFixed(1)} ${yOf(speedAt(pts, t)).toFixed(1)}`;
+      }
+      return { i, d };
+    });
+  });
+  let handles = $derived.by(() => {
+    if (!curve) return [];
+    const out: { j: number; i: number; x: number; y: number; v: number }[] = [];
+    curve.forEach((p, j) => {
+      const i = clips.findIndex((c) => p.t >= c.a - 1e-6 && p.t <= c.b + 1e-6);
+      if (i >= 0) out.push({ j, i, x: (starts[i] + p.t - clips[i].a) * pps, y: yOf(p.v), v: p.v });
+    });
+    return out;
+  });
 
   onMount(() => {
     (async () => {
@@ -112,8 +148,16 @@
     return () => ro.disconnect();
   });
   $effect(() => {
-    if (video) video.playbackRate = speed;
+    // Also when the curve or the playhead moves while paused.
+    void [speed, curve, T];
+    pace();
   });
+  /** Play at the speed the result has at this spot. */
+  function pace() {
+    if (!video) return;
+    const r = curve ? speedAt(curve, video.currentTime) : speed;
+    if (Math.abs(video.playbackRate - r) > 0.01) video.playbackRate = r;
+  }
   function measure() {
     if (!stage || !vw || !vh) return;
     const r = stage.getBoundingClientRect();
@@ -126,7 +170,7 @@
     vh = video.videoHeight;
     dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : (item?.duration_ms ?? 0) / 1000;
     if (!clips.length) clips = [{ a: 0, b: dur }];
-    video.playbackRate = speed;
+    pace();
     measure();
   }
 
@@ -134,7 +178,7 @@
 
   // ---- history
 
-  const snap = () => JSON.stringify({ clips, mute, speed, crop, ratio });
+  const snap = () => JSON.stringify({ clips, mute, speed, curve, crop, ratio });
   function snapshot() {
     past.push(snap());
     if (past.length > 100) past.shift();
@@ -144,7 +188,7 @@
     const s = from.pop();
     if (!s) return;
     to.push(snap());
-    ({ clips, mute, speed, crop, ratio } = JSON.parse(s));
+    ({ clips, mute, speed, curve, crop, ratio } = JSON.parse(s));
     selected = null;
     seek(Math.min(T, total));
   }
@@ -178,6 +222,7 @@
     if (!video || video.paused) return;
     const c = clips[cur];
     if (!c) return;
+    pace();
     const s = video.currentTime;
     if (s >= c.b - 0.015) {
       if (cur < clips.length - 1) {
@@ -242,9 +287,89 @@
     mute = !mute;
   }
   function setSpeed(s: number) {
-    if (s === speed) return;
+    if (s === speed && !curve) return;
     snapshot();
     speed = s;
+    curve = null;
+  }
+
+  // ---- speed curve
+
+  const yOf = (v: number) => CURVE_PAD + (1 - Math.log(v / SLOWEST) / Math.log(FASTEST / SLOWEST)) * (CURVE_H - 2 * CURVE_PAD);
+  const vOf = (y: number) => SLOWEST * (FASTEST / SLOWEST) ** clamp(1 - (y - CURVE_PAD) / (CURVE_H - 2 * CURVE_PAD), 0, 1);
+  const times = (v: number) => `${v >= 1.95 || Number.isInteger(v) ? Math.round(v * 10) / 10 : Math.round(v * 100) / 100}x`;
+  /** Switch the curve on (a flat line over what is kept, at the speed so far) or off. */
+  function toggleCurve() {
+    snapshot();
+    if (curve) {
+      curve = null;
+      return;
+    }
+    const a = Math.min(...clips.map((c) => c.a));
+    const b = Math.max(...clips.map((c) => c.b));
+    curve = [
+      { t: a, v: speed },
+      { t: b, v: speed },
+    ];
+  }
+  function flatten() {
+    if (!curve) return;
+    snapshot();
+    curve = curve.filter((_, j) => j === 0 || j === curve!.length - 1).map((p) => ({ ...p, v: 1 }));
+  }
+  function curveY(e: PointerEvent | MouseEvent) {
+    return e.clientY - scroller!.querySelector(".speedlane")!.getBoundingClientRect().top;
+  }
+  /** Press on the line: a new point there, which can be dragged at once. */
+  function addPoint(e: PointerEvent) {
+    if (e.button !== 0 || !curve) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const x = xAt(e) / pps;
+    const i = clips.findIndex((c, k) => x >= starts[k] && x <= starts[k] + c.b - c.a);
+    if (i < 0) return;
+    const t = clips[i].a + x - starts[i];
+    snapshot();
+    const j = curve.findIndex((p) => p.t > t);
+    const at = j < 0 ? curve.length : j;
+    curve = [...curve.slice(0, at), { t, v: speedAt(curve, t) }, ...curve.slice(at)];
+    movePoint(e, at, i, true);
+  }
+  /** Drag point `j` (shown in clip `i`): up and down is the speed, sideways the time. */
+  function movePoint(e: PointerEvent, j: number, i: number, added = false) {
+    if (e.button !== 0 || !curve) return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (!added) snapshot();
+    held = j;
+    const p0 = { ...curve[j] };
+    const x0 = e.clientX;
+    const y0 = curveY(e) - yOf(p0.v);
+    const c = clips[i];
+    drag(
+      (ev) => {
+        if (!curve) return;
+        let v = vOf(curveY(ev) - y0);
+        // Normal speed is easy to hit.
+        if (Math.abs(yOf(v) - yOf(1)) < 4) v = 1;
+        const lo = Math.max(c.a, j > 0 ? curve[j - 1].t + 0.02 : 0);
+        const hi = Math.min(c.b, j < curve.length - 1 ? curve[j + 1].t - 0.02 : dur);
+        const t = lo <= hi ? clamp(p0.t + (ev.clientX - x0) / pps, lo, hi) : p0.t;
+        curve[j] = { t, v };
+      },
+      (moved) => {
+        held = null;
+        if (!moved && !added) past.pop();
+      },
+    );
+  }
+  function removePoint(e: MouseEvent, j: number) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!curve) return;
+    if (curve.length <= 2) return toast("The line needs two points. Reset makes it flat again.", "info");
+    snapshot();
+    curve = curve.filter((_, k) => k !== j);
   }
 
   // ---- timeline pointer handling
@@ -446,7 +571,8 @@
     const keep = clips.map((c) => [Math.round(c.a * 1000), Math.round(c.b * 1000)] as [number, number]);
     const box = cropped && vw && vh ? ([Math.round(crop.x * vw), Math.round(crop.y * vh), cropPx.w, cropPx.h] as [number, number, number, number]) : null;
     try {
-      const r = await api.editVideo(from, { keep, mute, crop: box, speed }, replace);
+      const line = curve ? curve.map((p) => [Math.round(p.t * 1000), Math.round(p.v * 1000) / 1000] as [number, number]) : null;
+      const r = await api.editVideo(from, { keep, mute, crop: box, speed, curve: line }, replace);
       if (store.viewerId === from && replace) store.viewerId = r.id;
       store.editId = null;
       await store.refreshAll();
@@ -588,9 +714,18 @@
         <h4>Speed</h4>
         <div class="pills">
           {#each SPEEDS as s (s)}
-            <button class="pill" class:on={speed === s} onclick={() => setSpeed(s)}>{s}x</button>
+            <button class="pill" class:on={!curve && speed === s} onclick={() => setSpeed(s)}>{s}x</button>
           {/each}
+          <button class="pill wide" class:on={!!curve} onclick={toggleCurve} title="A speed that changes along the {what}">
+            <Icon name="curve" />Curve
+          </button>
         </div>
+        {#if curve}
+          <div class="note wrap">
+            <span>Click the line under the clips to add a point, then drag it up or down. Double-click a point to remove it.</span>
+            {#if sped || curve.length > 2}<button class="link" onclick={flatten}>Reset</button>{/if}
+          </div>
+        {/if}
       </section>
       {#if !gif}
         <section>
@@ -602,9 +737,9 @@
       {/if}
       <section class="out">
         <h4>Result</h4>
-        <div class="mono big">{fmt(total / speed)}</div>
+        <div class="mono big">{fmt(outLen)}</div>
         <div class="note">
-          {clips.length} {clips.length === 1 ? "clip" : "clips"}{cropped ? ` · ${cropPx.w}×${cropPx.h}` : ""}{speed !== 1 ? ` · ${speed}x` : ""}{mute ? " · no sound" : ""}
+          {clips.length} {clips.length === 1 ? "clip" : "clips"}{cropped ? ` · ${cropPx.w}×${cropPx.h}` : ""}{curve ? (sped ? " · speed curve" : "") : speed !== 1 ? ` · ${speed}x` : ""}{mute ? " · no sound" : ""}
         </div>
       </section>
     </aside>
@@ -620,6 +755,7 @@
     <div class="group center">
       <button class="icon playbtn" onclick={togglePlay} title="Play / pause (Space)" aria-label="Play or pause"><Icon name={playing ? "pause" : "play"} fill /></button>
       <span class="mono time">{fmt(T)} / {fmt(total)}</span>
+      {#if curve}<span class="mono now" title="The speed at the playhead">{times(speedAt(curve, srcNow()))}</span>{/if}
     </div>
     <div class="group right">
       <button class="ghost icon" onclick={undo} title="Undo (Ctrl+Z)" aria-label="Undo"><Icon name="undo" /></button>
@@ -635,6 +771,7 @@
     <div
       class="lane"
       style:width="{laneW}px"
+      style:height="{curve ? 118 + CURVE_H : 110}px"
       onpointerdown={(e) => scrub(e)}
       onpointermove={(e) => (hover = clamp(xAt(e) / pps, 0, total))}
       onpointerleave={() => (hover = null)}
@@ -664,7 +801,38 @@
           </div>
         {/each}
       </div>
-      {#if hover != null && !shift}
+      {#if curve}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div class="speedlane" style:height="{CURVE_H}px" onpointerdown={addPoint}>
+          <div class="scale">
+            {#each [4, 1, 0.25] as v (v)}<i style:top="{yOf(v)}px">{v === 0.25 ? "¼" : v}x</i>{/each}
+          </div>
+          <svg width={laneW} height={CURVE_H}>
+            {#each GRID as v (v)}<line class:one={v === 1} x1="0" x2={laneW} y1={yOf(v)} y2={yOf(v)} />{/each}
+            {#each lines as l (l.i)}
+              <g transform="translate({clipLeft(l.i)} 0)">
+                <path class="fill" d="{l.d}V{CURVE_H}H0Z" />
+                <path class="line" d={l.d} />
+              </g>
+            {/each}
+          </svg>
+          {#each handles as h (h.j + ":" + h.i)}
+            <button
+              class="point"
+              class:held={held === h.j}
+              style:left="{h.x}px"
+              style:top="{h.y}px"
+              aria-label="Speed point, {times(h.v)}"
+              onpointerdown={(e) => movePoint(e, h.j, h.i)}
+              ondblclick={(e) => removePoint(e, h.j)}
+              oncontextmenu={(e) => removePoint(e, h.j)}
+            >
+              <span class="mono" class:below={h.y < 26}>{times(h.v)}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+      {#if hover != null && !shift && held == null}
         <div class="hover" style:left="{hover * pps}px"></div>
       {/if}
       <div class="playhead" style:left="{T * pps}px"><span class="knob"></span></div>
@@ -1068,6 +1236,110 @@
   }
   .end.b {
     right: 0;
+  }
+  .pill.wide {
+    grid-column: 1 / -1;
+    gap: 6px;
+  }
+  .note.wrap {
+    align-items: flex-start;
+    line-height: 1.4;
+  }
+  .now {
+    font-size: 12px;
+    color: var(--blue);
+    min-width: 40px;
+  }
+  .speedlane {
+    position: relative;
+    margin-top: 8px;
+    cursor: crosshair;
+  }
+  .speedlane svg {
+    display: block;
+    overflow: visible;
+  }
+  .speedlane line {
+    stroke: #262626;
+    stroke-width: 1;
+  }
+  .speedlane line.one {
+    stroke: #4a4a4a;
+    stroke-dasharray: 4 4;
+  }
+  .speedlane .fill {
+    fill: rgba(61, 139, 255, 0.12);
+  }
+  .speedlane .line {
+    fill: none;
+    stroke: var(--blue);
+    stroke-width: 2;
+    stroke-linejoin: round;
+  }
+  .scale {
+    position: sticky;
+    left: 0;
+    width: 0;
+    height: 0;
+    z-index: 1;
+    pointer-events: none;
+  }
+  .scale i {
+    position: absolute;
+    right: 3px;
+    margin-top: -6px;
+    font-style: normal;
+    font-size: 9px;
+    line-height: 12px;
+    color: #777;
+    white-space: nowrap;
+  }
+  .point {
+    position: absolute;
+    width: 22px;
+    height: 22px;
+    margin: -11px 0 0 -11px;
+    padding: 0;
+    background: none;
+    border: none;
+    cursor: grab;
+    z-index: 2;
+  }
+  .point::after {
+    content: "";
+    position: absolute;
+    inset: 5px;
+    border-radius: 50%;
+    background: #fff;
+    border: 2px solid var(--blue);
+  }
+  .point.held {
+    cursor: grabbing;
+  }
+  .point.held::after,
+  .point:hover::after {
+    inset: 3px;
+  }
+  .point span {
+    display: none;
+    position: absolute;
+    left: 50%;
+    bottom: 22px;
+    transform: translateX(-50%);
+    font-size: 10px;
+    background: rgba(0, 0, 0, 0.8);
+    padding: 1px 5px;
+    border-radius: 4px;
+    pointer-events: none;
+    white-space: nowrap;
+  }
+  .point span.below {
+    bottom: auto;
+    top: 22px;
+  }
+  .point.held span,
+  .point:hover span {
+    display: block;
   }
   .hover {
     position: absolute;
