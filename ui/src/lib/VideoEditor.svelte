@@ -629,7 +629,7 @@
     else if (e.key === "End") seek(total);
     else if (ctrl && k === "z" && !e.shiftKey) undo();
     else if (ctrl && (k === "y" || (k === "z" && e.shiftKey))) redo();
-    else if (ctrl && k === "s") save(!e.shiftKey);
+    else if (ctrl && k === "s") save(e.shiftKey); // plain Ctrl+S never replaces
     else if (ctrl && (e.key === "=" || e.key === "+")) setZoom(zoom * 1.5);
     else if (ctrl && e.key === "-") setZoom(zoom / 1.5);
     else if (ctrl) return;
@@ -652,9 +652,9 @@
     {#if item}<span class="faint name" title={displayName(item)}>{displayName(item)}</span>{/if}
     <div class="spacer"></div>
     <button class="ghost" onclick={close} disabled={saving != null}>Cancel</button>
-    <button onclick={() => save(false)} disabled={!changed || saving != null} title="Keep the original and add the edit as a new meme (Ctrl+Shift+S)">Save as new</button>
-    <button class="primary" onclick={() => save(true)} disabled={!changed || saving != null} title="Replace the meme with the edit; the original goes to the trash (Ctrl+S)">
-      <Icon name="check" />Save
+    <button onclick={() => save(true)} disabled={!changed || saving != null} title="Replace the meme with the edit; the original goes to the trash (Ctrl+Shift+S)">Replace original</button>
+    <button class="primary" onclick={() => save(false)} disabled={!changed || saving != null} title="Keep the original and add the edit as a new meme (Ctrl+S)">
+      <Icon name="check" />Save as new
     </button>
   </div>
 

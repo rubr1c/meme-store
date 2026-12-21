@@ -59,8 +59,8 @@
         ["M", "Sound on / off"],
         ["Ctrl+scroll", "Zoom the timeline"],
         ["Ctrl+Z / Ctrl+Y", "Undo / redo"],
-        ["Ctrl+S", "Save (the original goes to the trash)"],
-        ["Ctrl+Shift+S", "Save as a new meme"],
+        ["Ctrl+S", "Save as a new meme (the original stays)"],
+        ["Ctrl+Shift+S", "Replace the original (it goes to the trash)"],
       ],
     },
     {
