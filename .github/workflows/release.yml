@@ -1,0 +1,92 @@
+# Builds the Windows installer and puts it under Releases when a push to main carries a
+# version number that has no release yet. Pushes that keep the version do nothing.
+# Nothing secret is needed: the bot token lives in the Windows Credential Manager of the PC
+# the app runs on, never in the repository or here.
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Is this a new version?
+        id: version
+        shell: pwsh
+        run: |
+          $now = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $before = ''
+          $old = '${{ github.event.before }}'
+          if ($old -and $old -notmatch '^0+$') {
+            $json = git show "${old}:src-tauri/tauri.conf.json" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $json) { $before = (($json -join "`n") | ConvertFrom-Json).version }
+          }
+          $tagged = [bool](git ls-remote --tags origin "refs/tags/v$now")
+          $new = ($now -ne $before) -and (-not $tagged)
+          Write-Host "version $now, before this push '$before', already released: $tagged, build: $new"
+          "version=$now" >> $env:GITHUB_OUTPUT
+          "new=$($new.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          $global:LASTEXITCODE = 0
+
+      - name: The three version numbers agree
+        if: steps.version.outputs.new == 'true'
+        shell: pwsh
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          $npm = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($npm -ne $v -or $cargo -ne $v) { throw "tauri.conf.json says $v, package.json $npm, Cargo.toml $cargo" }
+
+      - uses: actions/setup-node@v7
+        if: steps.version.outputs.new == 'true'
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Rust
+        if: steps.version.outputs.new == 'true'
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.version.outputs.new == 'true'
+
+      - name: Install the UI's packages
+        if: steps.version.outputs.new == 'true'
+        run: npm ci
+
+      - name: Check the UI
+        if: steps.version.outputs.new == 'true'
+        run: npm run check
+
+      - name: Build the installer
+        if: steps.version.outputs.new == 'true'
+        run: npm run tauri build
+
+      - name: Publish the release
+        if: steps.version.outputs.new == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          if (-not $setup) { throw 'no installer was built' }
+          # A name without spaces, so the download link is a plain one.
+          $file = "Meme-Store-$v-setup.exe"
+          Copy-Item $setup.FullName $file
+          $subject = git log -1 --pretty=%s
+          $notes = "$subject`n`nInstall: download ``$file`` and run it. It installs over an older version and keeps your library.`nNeeds ffmpeg on PATH for videos, GIFs and sounds."
+          gh release create "v$v" $file --title "Meme Store $v" --notes $notes --target '${{ github.sha }}'
