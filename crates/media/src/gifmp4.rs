@@ -48,6 +48,16 @@ pub fn video_to_gif_mp4(ff: &Ffmpeg, src: &Path, dst: &Path) -> Result<()> {
     })
 }
 
+/// A video as a real `.gif` with its own colours: at most `width` wide, `fps` pictures a second,
+/// no sound. `halfway` is called once the colours are chosen.
+pub fn video_to_gif(ff: &Ffmpeg, src: &Path, dst: &Path, width: u32, fps: u32, halfway: impl FnMut()) -> Result<()> {
+    let graph = format!("[0:v:0]fps={fps},scale='min({width},iw)':-1:flags=lanczos");
+    let input = |cmd: &mut std::process::Command| {
+        cmd.arg("-i").arg(src);
+    };
+    crate::shrink::two_pass_gif(ff, input, 1, &graph, "stats_mode=diff", "dither=bayer:bayer_scale=5:diff_mode=rectangle", dst, halfway)
+}
+
 /// Make a downloaded MP4 ready to paste as a GIF: no sound track, tagged.
 pub fn mp4_as_gif(ff: Option<&Ffmpeg>, src: &Path, dst: &Path) -> Result<()> {
     write_whole(dst, |tmp| {
@@ -273,5 +283,30 @@ mod tests {
         assert!(tag_bytes(b"GIF89a not an mp4 at all".to_vec()).is_err());
         assert!(tag_bytes(Vec::new()).is_err());
         assert!(tag_bytes([&[0, 0, 0, 16][..], b"ftypisom\0\0\0\0", &[0, 0, 9, 9], b"moov"].concat()).is_err());
+    }
+
+    #[test]
+    fn a_video_becomes_a_real_gif() {
+        let Some(ff) = Ffmpeg::locate(None) else { return eprintln!("ffmpeg not found: skipped") };
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("clip.mp4");
+        let ok = std::process::Command::new(&ff.ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&video)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let out = dir.path().join("clip.gif");
+        let mut half = 0;
+        video_to_gif(&ff, &video, &out, 200, 20, || half += 1).unwrap();
+        assert_eq!(half, 1);
+        let img = crate::open_image(&out).unwrap();
+        assert_eq!((img.width(), img.height()), (200, 150));
+        let ms = crate::gifedit::duration_ms(&out).unwrap();
+        assert!((1900..=2100).contains(&ms), "{ms} ms");
+        assert!(!out.with_extension("colors.png").exists());
+        // Never made bigger than it is.
+        video_to_gif(&ff, &video, &out, 4000, 25, || {}).unwrap();
+        assert_eq!(crate::open_image(&out).unwrap().width(), 320);
     }
 }

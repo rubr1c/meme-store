@@ -159,6 +159,7 @@ pub fn run() {
             commands::add_text,
             commands::save_sound,
             commands::add_picture,
+            commands::picture_with_sound,
             templates::template_set,
             templates::template_popular,
             templates::template_add,

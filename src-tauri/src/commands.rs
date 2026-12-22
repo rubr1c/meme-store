@@ -711,11 +711,54 @@ pub async fn edit_source(state: State<'_, AppState>, id: i64) -> CmdResult<Strin
     Ok(crate::gifs::meme_as_mp4(&state, id).await?.to_string_lossy().into_owned())
 }
 
+/// The editor's effects, on top of the cuts.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct Fx {
+    /// Freeze frames: `holds[i]` > 0 makes clip `i` the picture at its start, held that many ms.
+    #[serde(default)]
+    holds: Vec<i64>,
+    /// 0 = as it plays, 1 = backwards, 2 = there and back.
+    #[serde(default)]
+    reverse: u8,
+    /// Deep-fry and bass boost, 0..=1.
+    #[serde(default)]
+    fry: f64,
+    #[serde(default)]
+    bass: f64,
+    zoom: Option<ZoomIn>,
+    music: Option<MusicIn>,
+    /// Save a video as a GIF.
+    #[serde(default)]
+    as_gif: bool,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ZoomIn {
+    x: f64,
+    y: f64,
+    scale: f64,
+    from_ms: i64,
+    to_ms: i64,
+}
+
+/// A sound from the library (or a video, for its sound) laid over the edit.
+#[derive(Debug, serde::Deserialize)]
+struct MusicIn {
+    id: i64,
+    volume: f64,
+    at_ms: i64,
+}
+
+/// A GIF made from a video in the editor: this wide at most, this many pictures a second.
+const EDIT_GIF: (u32, u32) = (480, 20);
+
 /// Cut a video or GIF meme down to the `keep` parts (ms), at one `speed` or along a `curve` of
-/// (ms in the original, speed) points, and save it as a new meme with the original's
-/// folders and tags. With `replace` the original goes to the trash. The new file uploads to
-/// the vault like any new meme. Emits `edit-progress` {id, progress} while ffmpeg works.
+/// (ms in the original, speed) points, with the effects in `fx`, and save it as a new meme with
+/// the original's folders and tags. With `replace` the original goes to the trash. The new file
+/// uploads to the vault like any new meme. A video can be saved as a GIF (`fx.as_gif`); a GIF
+/// that gets a sound becomes a video. Emits `edit-progress` {id, progress} while it works.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn edit_video(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -725,40 +768,88 @@ pub async fn edit_video(
     crop: Option<[u32; 4]>,
     speed: Option<f64>,
     curve: Option<Vec<(i64, f64)>>,
+    fx: Option<Fx>,
     replace: bool,
 ) -> CmdResult<EditResult> {
+    use meme_media::edit::{Crop, Edit, Music, Reverse, Zoom};
     use tauri::Emitter;
+    let fx = fx.unwrap_or_default();
     let (path, kind) = state.lib.media_path(id)?.ok_or_else(|| CmdError("this meme's file is missing".into()))?;
-    let ext = match kind {
-        Kind::Video => "mp4",
-        Kind::Gif => "gif",
-        _ => return Err(CmdError("only videos and GIFs can be edited".into())),
+    if !matches!(kind, Kind::Video | Kind::Gif) {
+        return Err(CmdError("only videos and GIFs can be edited".into()));
+    }
+    let gif = kind == Kind::Gif;
+    let to_gif = gif || fx.as_gif;
+    // A GIF has no sound, so nothing is laid over one that stays a GIF... unless it is a GIF
+    // that gets a sound: that one becomes a video.
+    let music = match fx.music {
+        Some(m) if !fx.as_gif => {
+            let (path, kind) = state.lib.media_path(m.id)?.ok_or_else(|| CmdError("that sound's file is missing".into()))?;
+            if !matches!(kind, Kind::Audio | Kind::Video) {
+                return Err(CmdError("only a sound or a video's sound can be added".into()));
+            }
+            Some(Music { path, volume: m.volume, at_ms: m.at_ms })
+        }
+        _ => None,
     };
+    let ext = if to_gif && music.is_none() { "gif" } else { "mp4" };
+    let edit = Edit {
+        keep,
+        holds: fx.holds,
+        mute: mute || ext == "gif",
+        crop: crop.map(|[x, y, w, h]| Crop { x, y, w, h }),
+        speed: speed.unwrap_or(1.0),
+        curve: curve.unwrap_or_default(),
+        reverse: match fx.reverse {
+            1 => Reverse::Back,
+            2 => Reverse::ThereAndBack,
+            _ => Reverse::No,
+        },
+        fry: fx.fry,
+        bass: if ext == "gif" { 0.0 } else { fx.bass },
+        zoom: fx.zoom.map(|z| Zoom { x: z.x, y: z.y, scale: z.scale, from_ms: z.from_ms, to_ms: z.to_ms }),
+        music,
+    };
+    // A GIF is cut from its own pictures, which keeps its colours exact. Zoom, deep-fry and a
+    // sound need ffmpeg: those work on the GIF as a video.
+    let own_frames = gif && edit.fry <= 0.001 && edit.zoom.is_none_or(|z| z.scale <= 1.001) && edit.music.is_none();
+    let src = if gif && !own_frames { crate::gifs::meme_as_mp4(&state, id).await? } else { path };
     let ff = state.ffmpeg.clone();
     let item = state.lib.get_item(id)?;
     let tmp = state.lib.storage.tmp_path(&format!("edit-{id}-{}.{ext}", now_ms()));
     let emit = app.clone();
     let out = tmp.clone();
-    let rendered = tokio::task::spawn_blocking(move || {
+    let rendered = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         let mut last = -1.0f32;
-        let edit = meme_media::edit::Edit {
-            keep,
-            mute,
-            crop: crop.map(|[x, y, w, h]| meme_media::edit::Crop { x, y, w, h }),
-            speed: speed.unwrap_or(1.0),
-            curve: curve.unwrap_or_default(),
-        };
-        let tell = |p: f32| {
+        let mut tell = |p: f32| {
             if p - last >= 0.02 || p >= 1.0 {
                 last = p;
                 let _ = emit.emit("edit-progress", serde_json::json!({ "id": id, "progress": p }));
             }
         };
-        if kind == Kind::Gif {
-            return meme_media::gifedit::cut_gif(&path, &edit, &out, tell);
+        if own_frames {
+            return meme_media::gifedit::cut_gif(&src, &edit, &out, tell);
         }
         let ff = ff.ok_or_else(|| anyhow::anyhow!("ffmpeg is needed to edit videos"))?;
-        meme_media::edit::cut_video(&ff, &path, &edit, &out, tell)
+        if ext == "mp4" {
+            return meme_media::edit::cut_video(&ff, &src, &edit, &out, tell);
+        }
+        // The edit as a video first, then that as a GIF.
+        let video = out.with_extension("video.mp4");
+        let made = (|| {
+            meme_media::edit::cut_video(&ff, &src, &edit, &video, |p| tell(p * 0.7))?;
+            let ms = meme_media::probe_video(&ff, &video)?.duration_ms.unwrap_or(0);
+            if ms > meme_media::gifmp4::GIF_MAX_MS {
+                anyhow::bail!("That would be a GIF of {}:{:02}, and a GIF can be 1 minute at most. Keep less of it.", ms / 60_000, ms / 1000 % 60);
+            }
+            // A GIF stays as big as it was; a video becomes a GIF of a size chats can take.
+            let (width, fps) = if gif { (4096, 25) } else { EDIT_GIF };
+            meme_media::gifmp4::video_to_gif(&ff, &video, &out, width, fps, || tell(0.85))?;
+            tell(1.0);
+            Ok(())
+        })();
+        let _ = std::fs::remove_file(&video);
+        made
     })
     .await
     .map_err(|e| CmdError(e.to_string()))?;
@@ -846,6 +937,49 @@ pub async fn add_picture(state: State<'_, AppState>, id: i64, data: String, ext:
     let tmp = state.lib.storage.tmp_path(&format!("picture-{id}-{}.{ext}", now_ms()));
     std::fs::write(&tmp, bytes).map_err(|e| CmdError(e.to_string()))?;
     add_made(&state, &item, &tmp, "edited", ext, replace)
+}
+
+/// A picture with a sound laid under it, saved as a new video meme ("cat (with sound).mp4") with
+/// the picture's folders and tags. `data` is the picture as the editor made it (base64, PNG or
+/// JPEG); without it the meme's own file is used. `sound` is a sound meme, or a video for its
+/// sound. The video lasts as long as the sound.
+#[tauri::command]
+pub async fn picture_with_sound(state: State<'_, AppState>, id: i64, data: Option<String>, sound: i64) -> CmdResult<i64> {
+    use base64::Engine;
+    let ff = state.ffmpeg.clone().ok_or_else(|| CmdError("ffmpeg is needed to put a sound on a picture".into()))?;
+    let item = state.lib.get_item(id)?;
+    let (own, kind) = state.lib.media_path(id)?.ok_or_else(|| CmdError("this meme's file is missing".into()))?;
+    if kind != Kind::Image {
+        return Err(CmdError("only a picture can get a sound here".into()));
+    }
+    let (tune, tune_kind) = state.lib.media_path(sound)?.ok_or_else(|| CmdError("that sound's file is missing".into()))?;
+    if !matches!(tune_kind, Kind::Audio | Kind::Video) {
+        return Err(CmdError("only a sound or a video's sound can be added".into()));
+    }
+    let stamp = now_ms();
+    let made_picture = match data {
+        Some(data) => {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| CmdError(format!("reading the picture: {e}")))?;
+            let format = image::guess_format(&bytes).map_err(|_| CmdError("that is not a picture".into()))?;
+            let ext = if format == image::ImageFormat::Jpeg { "jpg" } else { "png" };
+            let p = state.lib.storage.tmp_path(&format!("picture-{id}-{stamp}.{ext}"));
+            std::fs::write(&p, bytes).map_err(|e| CmdError(e.to_string()))?;
+            Some(p)
+        }
+        None => None,
+    };
+    let picture = made_picture.clone().unwrap_or(own);
+    let tmp = state.lib.storage.tmp_path(&format!("sound-on-{id}-{stamp}.mp4"));
+    let out = tmp.clone();
+    let made = tokio::task::spawn_blocking(move || meme_media::sound::onto_picture(&ff, &picture, &tune, &out)).await.map_err(|e| CmdError(e.to_string()))?;
+    if let Some(p) = made_picture {
+        let _ = std::fs::remove_file(p);
+    }
+    if let Err(e) = made {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    add_made(&state, &item, &tmp, "with sound", "mp4", false)
 }
 
 /// Save a video's sound as a meme of its own (an MP3), with the video's folders, tags, title

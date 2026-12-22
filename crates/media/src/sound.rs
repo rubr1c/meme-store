@@ -50,6 +50,36 @@ pub fn from_video(ff: &Ffmpeg, src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A picture with a sound: an MP4 that shows the picture for as long as the sound plays (at
+/// most `MOST_MS`). `sound` may be a sound file or a video, whose sound is used. See-through
+/// parts of the picture become white; the long side is 1920 at most.
+pub fn onto_picture(ff: &Ffmpeg, picture: &Path, sound: &Path, dst: &Path) -> Result<()> {
+    if !crate::edit::has_audio(ff, sound)? {
+        bail!("there is no sound in that");
+    }
+    let ms = duration_ms(ff, sound).filter(|d| *d > 0).context("can't tell how long the sound is")?.min(MOST_MS);
+    let secs = format!("{:.3}", ms as f64 / 1000.0);
+    run(ff, |cmd| {
+        cmd.args(["-loop", "1", "-framerate", "30", "-i"]).arg(picture).arg("-i").arg(sound).args([
+            "-filter_complex",
+            "[0:v]format=rgba,scale='trunc(iw*min(1,1920/max(iw,ih))/2+0.5)*2':'trunc(ih*min(1,1920/max(iw,ih))/2+0.5)*2':flags=lanczos,split[a][b];\
+             [a]drawbox=x=0:y=0:w=iw:h=ih:color=white@1:t=fill:replace=1[white];[white][b]overlay=format=auto,format=yuv420p[v]",
+            "-map", "[v]", "-map", "1:a:0", "-t", &secs,
+            "-c:v", "libx264", "-tune", "stillimage", "-preset", "veryfast", "-crf", "20", "-r", "30",
+            "-c:a", "aac", "-b:a", "160k", "-ac", "2", "-movflags", "+faststart", "-f", "mp4",
+        ]);
+        cmd.arg(dst);
+    })?;
+    if std::fs::metadata(dst).map(|m| m.len()).unwrap_or(0) == 0 {
+        let _ = std::fs::remove_file(dst);
+        bail!("no video came out");
+    }
+    Ok(())
+}
+
+/// The longest video made from a picture and a sound.
+pub const MOST_MS: i64 = 10 * 60_000;
+
 /// Re-encode a sound as an MP3 of at most `limit` bytes.
 pub fn shrink(ff: &Ffmpeg, src: &Path, limit: u64, dst: &Path) -> Result<PathBuf> {
     let secs = duration_ms(ff, src).context("can't tell how long the sound is")? as f64 / 1000.0;
@@ -147,5 +177,36 @@ mod tests {
         assert!((19_800..=20_400).contains(&ms), "all of it is kept: {ms} ms");
         // Far too long for the limit: say so instead of making noise.
         assert!(shrink(&ff, &src, 20 * 1024, &dir.path().join("no.mp3")).is_err());
+    }
+
+    #[test]
+    fn a_picture_with_a_sound_becomes_a_video() {
+        let Some(ff) = Ffmpeg::locate(None) else { return eprintln!("ffmpeg not found: skipped") };
+        let dir = tempfile::tempdir().unwrap();
+        let pic = dir.path().join("pic.png");
+        image::RgbaImage::from_fn(301, 199, |x, _| image::Rgba([40, 40, 200, if x < 50 { 0 } else { 255 }])).save(&pic).unwrap();
+        let boom = dir.path().join("boom.mp3");
+        tone(&ff, &boom, 3, false);
+        let out = dir.path().join("out.mp4");
+        onto_picture(&ff, &pic, &boom, &out).unwrap();
+        let info = probe_video(&ff, &out).unwrap();
+        // Even sides, as long as the sound.
+        assert_eq!((info.width, info.height), (Some(302), Some(200)));
+        assert!((2900..=3250).contains(&info.duration_ms.unwrap()), "{:?}", info.duration_ms);
+        assert!(crate::edit::has_audio(&ff, &out).unwrap());
+        // See-through parts are white, the rest is the picture.
+        let frame = dir.path().join("frame.png");
+        crate::video_frame(&ff, &out, 1000, &frame, None).unwrap();
+        let rgb = crate::open_image(&frame).unwrap().to_rgb8();
+        assert!(rgb.get_pixel(10, 100).0.iter().all(|c| *c > 225), "{:?}", rgb.get_pixel(10, 100));
+        assert!(rgb.get_pixel(200, 100)[2] > 150 && rgb.get_pixel(200, 100)[0] < 90, "{:?}", rgb.get_pixel(200, 100));
+
+        // The sound of a video does as well; a picture has no sound to give.
+        let video = dir.path().join("clip.mp4");
+        tone(&ff, &video, 2, true);
+        onto_picture(&ff, &pic, &video, &out).unwrap();
+        let ms = probe_video(&ff, &out).unwrap().duration_ms.unwrap();
+        assert!((1900..=2250).contains(&ms), "{ms} ms");
+        assert!(onto_picture(&ff, &pic, &pic, &out).is_err());
     }
 }

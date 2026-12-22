@@ -2,13 +2,13 @@
 //! frames. They keep their exact colours: each new frame stores only the pixels that changed, so
 //! its palette nearly always has room for all of them. Two or three frames are in memory at a time.
 
-use crate::edit::{clean_parts, Crop, Edit, Pace};
+use crate::edit::{segments, Crop, Edit, Pace, Reverse};
 use anyhow::{bail, Context, Result};
 use gif::{DisposalMethod, Encoder, Frame, Repeat};
 use image::{codecs::gif::GifDecoder, AnimationDecoder, RgbaImage};
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Write};
-use std::path::Path;
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 
 /// The GIF's pictures as they are shown, each with its start and end in ms.
 fn frames(src: &Path) -> Result<impl Iterator<Item = Result<(i64, i64, RgbaImage)>>> {
@@ -35,46 +35,78 @@ pub fn duration_ms(src: &Path) -> Result<i64> {
     Ok(end)
 }
 
-/// Write the parts of `src` that `edit` keeps to `dst` (a GIF that loops forever; GIFs have no
-/// sound, so `mute` means nothing). `progress` gets 0.0..=1.0.
+/// Write the parts of `src` that `edit` keeps to `dst` (a GIF that loops forever), with its
+/// stills, speed and crop, and backwards if asked. GIFs have no sound, so `mute` means nothing;
+/// zoom, deep-fry and an added sound are not done here (they need ffmpeg). `progress` gets
+/// 0.0..=1.0.
 pub fn cut_gif(src: &Path, edit: &Edit, dst: &Path, mut progress: impl FnMut(f32)) -> Result<()> {
-    let parts = clean_parts(&edit.keep, duration_ms(src)?);
+    let parts = segments(edit, duration_ms(src)?);
     if parts.is_empty() {
         bail!("nothing is left to keep");
     }
     let pace = Pace::of(edit, &parts);
-    let total = parts.iter().map(|(a, b)| b - a).sum::<i64>() as f64;
+    let total = parts.iter().map(|p| p.len()).sum::<i64>() as f64;
     if let Some(p) = dst.parent() {
         std::fs::create_dir_all(p)?;
     }
+    let forwards = edit.reverse != Reverse::Back;
+    let share = if edit.reverse == Reverse::No { 1.0 } else { 0.5 };
     let made = (|| {
         let mut out: Option<Writer<BufWriter<File>>> = None;
+        // To play it backwards, the pictures are kept in a file on the side, not in memory.
+        let mut kept = if edit.reverse == Reverse::No { None } else { Some(Kept::new(dst.with_extension("frames.raw"))?) };
+        let open = |pic: &RgbaImage| Writer::new(BufWriter::new(File::create(dst)?), pic.width(), pic.height());
+        // GIF time is counted in hundredths of a second.
+        let cs = |ms: i64| (pace.out_ms(ms as f64) / 10.0).round() as i64;
         let mut played = 0i64;
-        for &(a, b) in &parts {
+        for p in &parts {
             for f in frames(src)? {
                 let (start, end, pic) = f?;
-                if end <= a {
+                if end <= p.a {
                     continue;
                 }
-                if start >= b {
+                // A still is the picture showing at that moment, for as long as it lasts.
+                if !p.still() && start >= p.b {
                     break;
                 }
+                let (from, to) = if p.still() { (played, played + p.hold) } else { (played + start.max(p.a) - p.a, played + end.min(p.b) - p.a) };
                 let pic = match edit.crop {
                     Some(c) => crop(pic, c),
                     None => pic,
                 };
-                let at = played + start.max(a) - a;
-                // GIF time is counted in hundredths of a second.
-                let cs = |ms: i64| (pace.out_ms(ms as f64) / 10.0).round() as i64;
+                if let Some(k) = &mut kept {
+                    k.push(&pic, cs(from), cs(to))?;
+                }
+                if forwards {
+                    let w = match &mut out {
+                        Some(w) => w,
+                        None => out.insert(open(&pic)?),
+                    };
+                    w.show(pic, cs(from))?;
+                    w.end = cs(to);
+                }
+                progress(((from as f64 / total) * share).clamp(0.0, 0.99) as f32);
+                if p.still() {
+                    break;
+                }
+            }
+            played += p.len();
+        }
+        if let Some(mut k) = kept {
+            let n = k.times.len();
+            let whole = k.times.last().map_or(0, |t| t.1);
+            let after = if forwards { whole } else { 0 };
+            for j in (0..n).rev() {
+                let (at, until) = k.times[j];
+                let pic = k.read(j)?;
                 let w = match &mut out {
                     Some(w) => w,
-                    None => out.insert(Writer::new(BufWriter::new(File::create(dst)?), pic.width(), pic.height())?),
+                    None => out.insert(open(&pic)?),
                 };
-                w.show(pic, cs(at))?;
-                w.end = cs(played + end.min(b) - a);
-                progress((at as f64 / total).clamp(0.0, 0.99) as f32);
+                w.show(pic, after + whole - until)?;
+                w.end = after + whole - at;
+                progress((0.5 + 0.5 * (n - j) as f32 / n as f32).min(0.99));
             }
-            played += b - a;
         }
         out.context("nothing is left to keep")?.finish()
     })();
@@ -85,6 +117,47 @@ pub fn cut_gif(src: &Path, edit: &Edit, dst: &Path, mut progress: impl FnMut(f32
         }
     }
     made
+}
+
+/// Pictures put aside in a file, with when each one shows (hundredths of a second).
+struct Kept {
+    file: File,
+    path: PathBuf,
+    size: (u32, u32),
+    times: Vec<(i64, i64)>,
+}
+
+impl Kept {
+    fn new(path: PathBuf) -> Result<Self> {
+        let file = File::options().read(true).write(true).create(true).truncate(true).open(&path)?;
+        Ok(Kept { file, path, size: (0, 0), times: Vec::new() })
+    }
+
+    fn push(&mut self, pic: &RgbaImage, at: i64, until: i64) -> Result<()> {
+        if self.times.is_empty() {
+            self.size = pic.dimensions();
+        } else if self.size != pic.dimensions() {
+            bail!("the GIF's pictures differ in size");
+        }
+        self.file.seek(SeekFrom::End(0))?;
+        self.file.write_all(pic.as_raw())?;
+        self.times.push((at, until));
+        Ok(())
+    }
+
+    fn read(&mut self, j: usize) -> Result<RgbaImage> {
+        let len = self.size.0 as usize * self.size.1 as usize * 4;
+        let mut buf = vec![0u8; len];
+        self.file.seek(SeekFrom::Start((j * len) as u64))?;
+        self.file.read_exact(&mut buf)?;
+        RgbaImage::from_raw(self.size.0, self.size.1, buf).context("a picture put aside can't be read back")
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 /// The crop box, kept inside the picture whatever the numbers say.
@@ -208,8 +281,11 @@ mod tests {
     fn all(p: &Path) -> Shown {
         frames(p).unwrap().map(|f| f.unwrap()).collect()
     }
+    fn segs(parts: &[(i64, i64)]) -> Vec<crate::edit::Seg> {
+        parts.iter().map(|&(a, b)| crate::edit::Seg { a, b, hold: 0 }).collect()
+    }
     fn edit(keep: &[(i64, i64)], speed: f64, crop: Option<Crop>) -> Edit {
-        Edit { keep: keep.to_vec(), mute: false, crop, speed, curve: vec![] }
+        Edit { keep: keep.to_vec(), crop, speed, ..Default::default() }
     }
     /// What shows at `ms`.
     fn at(s: &Shown, ms: i64) -> &RgbaImage {
@@ -305,7 +381,7 @@ mod tests {
         let curved = Edit { curve: vec![(500, 1.0), (1500, 4.0)], ..edit(&[(0, 2000)], 1.0, None) };
         cut_gif(&src, &curved, &out, |_| {}).unwrap();
         let after = all(&out);
-        let pace = Pace::of(&curved, &[(0, 2000)]);
+        let pace = Pace::of(&curved, &segs(&[(0, 2000)]));
         let len = pace.total_ms();
         assert!((1150.0..1220.0).contains(&len), "{len} ms");
         assert_eq!(after.last().unwrap().1, (len / 10.0).round() as i64 * 10);
@@ -325,5 +401,47 @@ mod tests {
         // A box past the edge is pulled back inside.
         cut_gif(&src, &edit(&[(0, 2000)], 1.0, Some(Crop { x: 50, y: 0, w: 30, h: 900 })), &out, |_| {}).unwrap();
         assert_eq!(all(&out)[0].2.dimensions(), (30, 41));
+    }
+
+    #[test]
+    fn stills_and_backwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = sample(dir.path(), false);
+        let before = all(&src);
+        let out = dir.path().join("out.gif");
+        // A second, then the picture at 1.05 s held for 0.7 s, then the rest.
+        let held = Edit { keep: vec![(0, 1000), (1050, 1050), (1000, 2000)], holds: vec![0, 700, 0], ..Default::default() };
+        cut_gif(&src, &held, &out, |_| {}).unwrap();
+        let after = all(&out);
+        assert_eq!(after.last().unwrap().1, 2700);
+        for (new, old) in [(950, 950), (1010, 1050), (1690, 1050), (1750, 1050), (2250, 1550), (2650, 1950)] {
+            assert!(at(&after, new) == at(&before, old), "{new} ms should show what was at {old} ms");
+        }
+        // At twice the speed the still is half as long too.
+        cut_gif(&src, &Edit { speed: 2.0, ..held.clone() }, &out, |_| {}).unwrap();
+        assert_eq!(all(&out).last().unwrap().1, 1350);
+
+        // Backwards: the last picture first.
+        let back = Edit { reverse: Reverse::Back, ..edit(&[(0, 2000)], 1.0, None) };
+        cut_gif(&src, &back, &out, |_| {}).unwrap();
+        let after = all(&out);
+        assert_eq!(after.last().unwrap().1, 2000);
+        for t in [50, 450, 1250, 1950] {
+            assert!(at(&after, t) == at(&before, 2000 - t), "{t} ms backwards");
+        }
+        // Only a part, backwards.
+        cut_gif(&src, &Edit { reverse: Reverse::Back, ..edit(&[(500, 1200)], 1.0, None) }, &out, |_| {}).unwrap();
+        let after = all(&out);
+        assert_eq!(after.last().unwrap().1, 700);
+        assert!(at(&after, 50) == at(&before, 1150) && at(&after, 650) == at(&before, 550));
+
+        // There and back.
+        cut_gif(&src, &Edit { reverse: Reverse::ThereAndBack, ..edit(&[(0, 2000)], 1.0, None) }, &out, |_| {}).unwrap();
+        let after = all(&out);
+        assert_eq!(after.last().unwrap().1, 4000);
+        for (new, old) in [(50, 50), (1950, 1950), (2050, 1950), (3950, 50)] {
+            assert!(at(&after, new) == at(&before, old), "{new} ms should show what was at {old} ms");
+        }
+        assert!(!out.with_extension("frames.raw").exists(), "the pictures put aside are cleaned up");
     }
 }
