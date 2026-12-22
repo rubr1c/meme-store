@@ -495,6 +495,16 @@ mockIPC(
         items.push({ ...src, id, source_name: src.source_name.replace(/\.\w+$/, "") + ` (meme).${src.ext}`, width: args.w, height: args.h + args.bar, on_discord: false, folders: [...src.folders], tags: src.tags.map((t) => ({ ...t })) });
         return id;
       }
+      case "picture_with_sound": {
+        const src = items.find((i) => i.id === args.id)!;
+        const clip = items.find((i) => i.kind === "video")!;
+        const tune = items.find((i) => i.id === args.sound)!;
+        (window as any).lastPicture = args;
+        await new Promise((r) => setTimeout(r, 600));
+        const id = Math.max(...items.map((i) => i.id)) + 1;
+        items.push({ ...clip, id, source_name: src.source_name.replace(/\.\w+$/, "") + " (with sound).mp4", duration_ms: tune.duration_ms, on_discord: false, folders: [...src.folders], tags: src.tags.map((t) => ({ ...t })) });
+        return id;
+      }
       case "add_picture": {
         const src = items.find((i) => i.id === args.id)!;
         (window as any).lastPicture = args; // to look at from the console

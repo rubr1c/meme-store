@@ -114,7 +114,26 @@ function drawText(c: CanvasRenderingContext2D, t: MemeText, w: number, h: number
 }
 
 /** Draw all the words for a picture of `w` × `h`; `scale` makes it smaller for the preview. */
-export function draw(canvas: HTMLCanvasElement, w: number, h: number, bar: Bar, texts: MemeText[], scale = 1) {
+/** A picture laid on the meme: its middle (`x`, `y`) and width `w` are parts of the meme's
+ *  width and height; `ratio` is its height over its width. */
+export interface Sticker {
+  id: number;
+  name: string;
+  img: CanvasImageSource;
+  x: number;
+  y: number;
+  w: number;
+  ratio: number;
+}
+
+/** Where a sticker is on a meme of `w` × `h` pixels. */
+export function laySticker(s: Sticker, w: number, h: number) {
+  const width = s.w * w;
+  const height = width * s.ratio;
+  return { left: s.x * w - width / 2, top: s.y * h - height / 2, width, height };
+}
+
+export function draw(canvas: HTMLCanvasElement, w: number, h: number, bar: Bar, texts: MemeText[], scale = 1, stickers: Sticker[] = []) {
   const b = layBar(bar, w, h);
   canvas.width = Math.max(1, Math.round(w * scale));
   canvas.height = Math.max(1, Math.round((h + b.height) * scale));
@@ -138,6 +157,12 @@ export function draw(canvas: HTMLCanvasElement, w: number, h: number, bar: Bar, 
   c.rect(0, b.height, w, h);
   c.clip();
   c.translate(0, b.height);
+  // Stickers lie under the words.
+  c.imageSmoothingQuality = "high";
+  for (const s of stickers) {
+    const at = laySticker(s, w, h);
+    c.drawImage(s.img, at.left, at.top, at.width, at.height);
+  }
   for (const t of texts) drawText(c, t, w, h);
 }
 

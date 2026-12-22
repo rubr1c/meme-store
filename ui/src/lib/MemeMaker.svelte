@@ -3,12 +3,15 @@
   import { listen } from "@tauri-apps/api/event";
   import Icon from "./Icon.svelte";
   import { store, toast, confirm } from "./store.svelte";
-  import { api, fileSrc, displayName, type ItemDetail } from "./api";
-  import { draw, layBar, layText, outputSize, type Bar, type MemeText, type Style } from "./memeText";
+  import MemePick from "./MemePick.svelte";
+  import { api, fileSrc, displayName, type ItemDetail, type ItemSummary } from "./api";
+  import { draw, layBar, laySticker, layText, outputSize, type Bar, type MemeText, type Sticker, type Style } from "./memeText";
+  import { loadPicture } from "./pictureEdit";
 
   // Put text on a picture, GIF or video: a caption bar above it, and texts on it that can be
   // dragged anywhere. The words are drawn here (memeText.ts) and laid over the meme when saving
-  // (crates/media/src/caption.rs). It always becomes a new meme.
+  // (crates/media/src/caption.rs). Stickers are other pictures from the library, laid on the
+  // meme under the words and drawn into the same overlay. It always becomes a new meme.
   let { id }: { id: number } = $props();
 
   const STYLES: { s: Style; label: string }[] = [
@@ -47,6 +50,10 @@
   let selected = $state<number | null>(1);
   let saving = $state<number | null>(null);
   let nextId = 3;
+  let stickers = $state<Sticker[]>([]);
+  /** The sticker that is picked (its handle shows, Delete removes it). */
+  let picked = $state<number | null>(null);
+  let pickingSticker = $state(false);
 
   let sel = $derived(texts.find((t) => t.id === selected));
   let top = $derived(size ? layBar(bar, size.w, size.h) : null);
@@ -56,7 +63,7 @@
     const k = Math.min((room.w - 40) / total.w, (room.h - 40) / total.h, 3);
     return { w: total.w * k, h: total.h * k, k };
   });
-  let changed = $derived(!!bar.text.trim() || texts.some((t) => t.text.trim()));
+  let changed = $derived(!!bar.text.trim() || texts.some((t) => t.text.trim()) || stickers.length > 0);
   /** Where each text is; empty ones show their name in its place. */
   const laid = (t: MemeText, s: { w: number; h: number }) => layText(t.text.trim() ? t : { ...t, text: "Text" }, s.w, s.h);
 
@@ -85,7 +92,7 @@
     return () => ro.disconnect();
   });
   $effect(() => {
-    if (canvas && size && fit.w) draw(canvas, size.w, size.h, bar, texts, Math.min(fit.k * devicePixelRatio, 1));
+    if (canvas && size && fit.w) draw(canvas, size.w, size.h, bar, texts, Math.min(fit.k * devicePixelRatio, 1), stickers);
   });
 
   function loaded(w: number, h: number) {
@@ -108,6 +115,63 @@
     texts = texts.filter((t) => t.id !== i);
     if (selected === i) selected = null;
   }
+  // ---- stickers
+
+  async function addSticker(it: ItemSummary) {
+    pickingSticker = false;
+    const src = fileSrc(it.media_path);
+    if (!src) return;
+    try {
+      const img = await loadPicture(src);
+      if (!img.naturalWidth || !size) return;
+      const ratio = img.naturalHeight / img.naturalWidth;
+      // A third of the meme's width to start with, but never taller than half of it.
+      const w = Math.min(0.34, (0.5 * size.h) / (ratio * size.w));
+      const s: Sticker = { id: nextId++, name: displayName(it), img, x: 0.5, y: 0.5, w, ratio };
+      stickers.push(s);
+      picked = s.id;
+      selected = null;
+    } catch (e) {
+      toast(String(e instanceof Error ? e.message : e), "error");
+    }
+  }
+  function removeSticker(i: number) {
+    stickers = stickers.filter((s) => s.id !== i);
+    if (picked === i) picked = null;
+  }
+  /** Move a sticker, or resize it by its corner. */
+  function dragSticker(e: PointerEvent, s: Sticker, mode: "move" | "size") {
+    if (e.button !== 0 || !frame || !size || !total || saving != null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    picked = s.id;
+    selected = null;
+    const r = frame.getBoundingClientRect();
+    const w = r.width;
+    const h = (r.height * size.h) / total.h;
+    const from = { x: s.x, y: s.y, w: s.w };
+    const middle = { x: r.left + s.x * w, y: r.bottom - h + s.y * h };
+    const far = (ev: PointerEvent) => Math.max(8, Math.hypot(ev.clientX - middle.x, ev.clientY - middle.y));
+    const start = far(e);
+    const move = (ev: PointerEvent) => {
+      const now = stickers.find((k) => k.id === s.id);
+      if (!now) return;
+      if (mode === "move") {
+        const x = from.x + (ev.clientX - e.clientX) / w;
+        now.x = Math.abs(x - 0.5) < 0.015 ? 0.5 : clamp(x, 0, 1);
+        now.y = clamp(from.y + (ev.clientY - e.clientY) / h, 0, 1);
+      } else now.w = clamp((from.w * far(ev)) / start, 0.03, 2);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  }
+
   // ---- templates
 
   let isTemplate = $state(false);
@@ -160,6 +224,7 @@
     e.preventDefault();
     e.stopPropagation();
     selected = t.id;
+    picked = null;
     const r = frame.getBoundingClientRect();
     const w = r.width;
     const h = (r.height * size.h) / total.h;
@@ -203,13 +268,13 @@
 
   async function save(copy: boolean) {
     if (!item || !size || !top || saving != null) return;
-    if (!changed) return toast("Type some text first", "info");
+    if (!changed) return toast("Type some text or add a sticker first", "info");
     const from = id; // the prop is empty once the editor is closed
     video?.pause();
     saving = 0;
     try {
       const out = document.createElement("canvas");
-      draw(out, size.w, size.h, bar, texts);
+      draw(out, size.w, size.h, bar, texts, 1, stickers);
       const url = out.toDataURL("image/png");
       if (!url.startsWith("data:image/png")) throw "this picture is too big to put text on";
       const made = await api.addText(from, url.slice(url.indexOf(",") + 1), size.w, size.h, top.height);
@@ -240,7 +305,7 @@
 
   function onKey(e: KeyboardEvent) {
     const el = e.target as HTMLElement;
-    if (el?.closest?.(".dialog")) return;
+    if (pickingSticker || el?.closest?.(".dialog")) return;
     const ctrl = e.ctrlKey || e.metaKey;
     // Nothing behind the editor sees the keys; typing, Tab and so on work as usual.
     e.stopPropagation();
@@ -248,6 +313,7 @@
       if (e.key === "Escape") close();
       else if (ctrl && e.key === "Enter") save(true);
       else if (ctrl && e.key.toLowerCase() === "s") save(false);
+      else if (e.key === "Delete" && picked != null && el?.tagName !== "TEXTAREA") removeSticker(picked);
       else if (e.key === "Delete" && selected != null && el?.tagName !== "TEXTAREA") remove(selected);
       else return;
     }
@@ -270,7 +336,7 @@
 
   <div class="main">
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="stage" bind:this={stage} onpointerdown={() => (selected = null)}>
+    <div class="stage" bind:this={stage} onpointerdown={() => ((selected = null), (picked = null))}>
       {#if item}
         <div class="frame" bind:this={frame} style:width="{fit.w}px" style:height="{fit.h}px">
           <div class="meme" style:height="{size && total ? (size.h / total.h) * 100 : 100}%">
@@ -290,6 +356,23 @@
           <canvas bind:this={canvas}></canvas>
           {#if size && total}
             <div class="texts" style:height="{(size.h / total.h) * 100}%">
+              {#each stickers as s (s.id)}
+                {@const at = laySticker(s, size.w, size.h)}
+                <!-- svelte-ignore a11y_no_static_element_interactions -->
+                <div
+                  class="box"
+                  class:sel={picked === s.id}
+                  style:left="{(at.left / size.w) * 100}%"
+                  style:width="{(at.width / size.w) * 100}%"
+                  style:top="{(at.top / size.h) * 100}%"
+                  style:height="{(at.height / size.h) * 100}%"
+                  onpointerdown={(e) => dragSticker(e, s, "move")}
+                >
+                  {#if picked === s.id}
+                    <div class="h size" onpointerdown={(e) => dragSticker(e, s, "size")} title="Drag to make it bigger or smaller"></div>
+                  {/if}
+                </div>
+              {/each}
               {#each texts as t (t.id)}
                 {@const l = laid(t, size)}
                 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -362,6 +445,18 @@
           </label>
         {/if}
       </section>
+      <section>
+        <h4>Stickers</h4>
+        {#each stickers as s (s.id)}
+          <div class="row sticker" class:sel={picked === s.id}>
+            <button class="ghost name" onclick={() => ((picked = s.id), (selected = null))} title={s.name}>{s.name}</button>
+            <button class="ghost icon" onclick={() => removeSticker(s.id)} title="Remove this sticker" aria-label="Remove this sticker"><Icon name="x" size={13} /></button>
+          </div>
+        {/each}
+        <button class="ghost add" onclick={() => (pickingSticker = true)} disabled={saving != null || !size} title="Put another picture from your memes on top: drag it where it goes, its corner makes it bigger">
+          <Icon name="sticker" size={14} />Add a picture on top…
+        </button>
+      </section>
       {#if item?.kind === "image"}
         <section>
           <h4>Template</h4>
@@ -376,9 +471,13 @@
     </aside>
   </div>
   <div class="hints faint">
-    Drag a text to move it, its corner to resize it · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> save and copy · <kbd>Esc</kbd> close
+    Drag a text or a sticker to move it, its corner to resize it · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> save and copy · <kbd>Esc</kbd> close
   </div>
 </div>
+
+{#if pickingSticker}
+  <MemePick title="Add a picture on top" kinds={["image"]} skip={[id]} onPick={addSticker} onClose={() => (pickingSticker = false)} />
+{/if}
 
 <style>
   .editor {
@@ -555,6 +654,19 @@
   }
   .row .icon {
     padding: 5px;
+  }
+  .row.sticker .name {
+    justify-content: flex-start;
+    padding: 4px 8px;
+    font-size: 12.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    display: block;
+    text-align: left;
+  }
+  .row.sticker.sel .name {
+    color: var(--blue);
   }
   .add {
     align-self: flex-start;

@@ -32,6 +32,9 @@
   let drawing = $state<"blur" | "pixel" | null>(null);
   let selected = $state<number | null>(null);
   let picking = $state(false);
+  /** A sound to put under the picture: it is then saved as a video. */
+  let tune = $state<{ id: number; name: string } | null>(null);
+  let pickingSound = $state(false);
   let saving = $state(false);
   let nextKey = 1;
 
@@ -45,7 +48,8 @@
     return { w: shown.w * k, h: shown.h * k, k };
   });
   const whole = (b: Box) => b.x < 0.001 && b.y < 0.001 && b.w > 0.999 && b.h > 0.999;
-  let changed = $derived(edit.parts.length > 1 || edit.blurs.length > 0 || edit.fry > 0 || edit.parts.some((p) => p.turn !== 0 || p.flip || !whole(p.crop)));
+  let edited = $derived(edit.parts.length > 1 || edit.blurs.length > 0 || edit.fry > 0 || edit.parts.some((p) => p.turn !== 0 || p.flip || !whole(p.crop)));
+  let changed = $derived(edited || !!tune);
 
   // ---- undo
 
@@ -344,10 +348,23 @@
     const from = ids[0]; // the prop is empty once the editor is closed (Undo)
     saving = true;
     try {
-      const out = await render(copy(), 1);
       const jpeg = edit.fry > 0 || /^jpe?g$/i.test(item.ext);
-      const { data, ext } = await encode(out, jpeg);
-      const made = await api.addPicture(from, data, ext, replace);
+      // With only a sound added, the picture's own file is used as it is.
+      const { data, ext } = edited || !tune ? await encode(await render(copy(), 1), jpeg) : { data: null, ext: "" };
+      if (tune) {
+        const made = await api.pictureWithSound(from, data, tune.id);
+        store.pictureIds = null;
+        await store.refreshAll();
+        toast("Saved as a new video with the sound.", "success", 8000, {
+          label: "Undo",
+          run: async () => {
+            await api.trashItems([made]);
+            await store.refreshAll();
+          },
+        });
+        return;
+      }
+      const made = await api.addPicture(from, data!, ext, replace);
       if (store.viewerId === from && replace) store.viewerId = made;
       store.pictureIds = null;
       await store.refreshAll();
@@ -374,7 +391,7 @@
 
   function onKey(e: KeyboardEvent) {
     const el = e.target as HTMLElement;
-    if (el?.closest?.(".dialog")) return;
+    if (picking || pickingSound || el?.closest?.(".dialog")) return;
     const ctrl = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
     e.stopPropagation();
@@ -416,8 +433,8 @@
     <div class="spacer"></div>
     {#if lay}<span class="faint mono dims">{lay.w} × {lay.h}</span>{/if}
     <button class="ghost" onclick={close} disabled={saving}>Cancel</button>
-    <button onclick={() => save(true)} disabled={!changed || saving} title="Put the edit in the picture's place; the original goes to the trash (Ctrl+Shift+S)">Replace original</button>
-    <button class="primary" onclick={() => save(false)} disabled={!changed || saving} title="Keep the original and add the edit as a new meme (Ctrl+S)"><Icon name="check" />Save as new</button>
+    <button onclick={() => save(true)} disabled={!changed || saving || !!tune} title={tune ? "With a sound it becomes a video, which is always a new meme" : "Put the edit in the picture's place; the original goes to the trash (Ctrl+Shift+S)"}>Replace original</button>
+    <button class="primary" onclick={() => save(false)} disabled={!changed || saving} title="Keep the original and add the edit as a new meme (Ctrl+S)"><Icon name="check" />{tune ? "Save as a video" : "Save as new"}</button>
   </div>
 
   <div class="main">
@@ -535,6 +552,19 @@
           <span class="mono">{edit.fry ? `${Math.round(edit.fry * 100)}%` : "Off"}</span>
         </label>
       </section>
+
+      <section>
+        <h4>Sound</h4>
+        {#if tune}
+          <div class="tune">
+            <Icon name="music" size={14} /><span title={tune.name}>{tune.name}</span>
+            <button class="ghost icon" onclick={() => (tune = null)} title="Remove the sound" aria-label="Remove the sound"><Icon name="x" size={14} /></button>
+          </div>
+          <p class="faint tip">It is saved as a video that shows the picture for as long as the sound plays.</p>
+        {:else}
+          <button class="ghost add" onclick={() => (pickingSound = true)} title="Put a sound from your memes under the picture: that makes a video"><Icon name="music" size={14} />Add a sound…</button>
+        {/if}
+      </section>
     </aside>
   </div>
   <div class="hints faint">
@@ -544,6 +574,17 @@
 
 {#if picking}
   <MemePick title="Add a picture" kinds={["image"]} skip={[]} onPick={addPicture} onClose={() => (picking = false)} />
+{/if}
+{#if pickingSound}
+  <MemePick
+    title="Add a sound"
+    kinds={["audio", "video"]}
+    onPick={(it) => {
+      pickingSound = false;
+      tune = { id: it.id, name: displayName(it) };
+    }}
+    onClose={() => (pickingSound = false)}
+  />
 {/if}
 
 <style>
@@ -833,5 +874,23 @@
     font-size: 12px;
     padding: 6px 22px 10px;
     text-align: center;
+  }
+  .tune {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+  }
+  .tune span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tip {
+    margin: 8px 0 0;
+    font-size: 12px;
+    line-height: 1.4;
   }
 </style>
