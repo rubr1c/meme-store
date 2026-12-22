@@ -64,12 +64,12 @@ Versions are `MAJOR.MINOR.PATCH`. Until 0.1.22 every build only added 0.0.1, eve
 
 **1.0.0, as the user set it on 2026-12-23** ("i want everything in 1.0.0", "go crazy and test as much as you can make it peak"). One release, numbered 1.0.0 (the user said so). Everything is built and committed step by step, and installed once at the end.
 
-- *Already planned:* picture editor (crop, blur, stitch), templates, picture search (by what is in the picture, More like this, also in the picker and `/meme`; one-time model download), speech search (videos and sounds by what is said; also a model download), a polish pass.
+- *Already planned:* picture editor (crop, blur, stitch), templates, picture search (by what is in the picture, More like this, also in the picker and `/meme`; one-time model download), a polish pass. **Speech search is out** (the user: "actually forget about Speech search", 2026-12-23): don't build it unless asked again.
 - *Making memes:* effects (deep-fry, bass-boosted sound, reverse, freeze frame, zoom in on a point), a sound onto a picture or a video, stickers in the meme maker (another meme or picture on top, moved and resized), save a video as a GIF from the editor.
 - *Themes:* "a lot of different themes", one of them like Discord. Themes were left out on 2026-12-20; the user asked for them now.
 - *Start with Windows* as an option.
 - *Optimise everything:* as little memory as possible, most of all while the app sits in the tray, and speed everywhere. (The user wrote "as much ram as possible"; they mean as little.)
-- Turned down for 1.0.0: drag out of the app, collections to share, a stats page, updates inside the app, first-run setup, library check, whole-library export. Don't add them unless asked.
+- Turned down for 1.0.0: speech search, drag out of the app, collections to share, a stats page, updates inside the app, first-run setup, library check, whole-library export. Don't add them unless asked.
 
 Screen capture was turned down earlier (the Windows Snipping Tool plus paste is enough).
 
@@ -112,4 +112,4 @@ Screen capture was turned down earlier (the Windows Snipping Tool plus paste is 
 
 ## Ideas not built yet
 
-Speech search in videos (whisper.cpp; official Windows builds stop at v1.9.0), picture search / More like this (CLIP; could run in pure Rust with `tract`, no downloaded binaries; planned for 1.0.0), private archived threads (need Manage Threads).
+Speech search in videos (whisper.cpp; official Windows builds stop at v1.9.0; dropped on 2026-12-23, only if the user asks again), picture search / More like this (CLIP; could run in pure Rust with `tract`, no downloaded binaries; planned for 1.0.0), private archived threads (need Manage Threads).

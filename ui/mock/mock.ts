@@ -468,6 +468,15 @@ mockIPC(
         items.push({ ...src, id, source_name: src.source_name.replace(/\.\w+$/, "") + ` (meme).${src.ext}`, width: args.w, height: args.h + args.bar, on_discord: false, folders: [...src.folders], tags: src.tags.map((t) => ({ ...t })) });
         return id;
       }
+      case "add_picture": {
+        const src = items.find((i) => i.id === args.id)!;
+        (window as any).lastPicture = args; // to look at from the console
+        const id = Math.max(...items.map((i) => i.id)) + 1;
+        const url = `data:image/${args.ext === "png" ? "png" : "jpeg"};base64,${args.data}`;
+        items.push({ ...src, id, ext: args.ext, source_name: src.source_name.replace(/\.\w+$/, "") + ` (edited).${args.ext}`, media_path: url, thumb_path: url, on_discord: false, folders: [...src.folders], tags: src.tags.map((t) => ({ ...t })) });
+        if (args.replace) trashed.set(args.id, Date.now());
+        return id;
+      }
       case "copy_for_discord": {
         const it = items.find((i) => i.id === args.id)!;
         await new Promise((r) => setTimeout(r, 900));

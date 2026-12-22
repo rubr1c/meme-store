@@ -169,6 +169,8 @@ export const api = {
   editSource: (id: number) => invoke<string>("edit_source", { id }),
   /** Put drawn text (a base64 PNG of w × (h + bar)) on a meme; returns the new meme's id. */
   addText: (id: number, overlay: string, w: number, h: number, bar: number) => invoke<number>("add_text", { id, overlay, w, h, bar }),
+  /** Save a picture from the picture editor (the finished file in base64); returns the new meme's id. */
+  addPicture: (id: number, data: string, ext: string, replace: boolean) => invoke<number>("add_picture", { id, data, ext, replace }),
   videoStrip: (id: number) => invoke<string | null>("video_strip", { id }),
   copyForDiscord: (id: number) => invoke<{ shrunk: boolean; size: number; original: number; limit_mb: number }>("copy_for_discord", { id }),
   discordCopyLimit: () => invoke<number>("discord_copy_limit"),

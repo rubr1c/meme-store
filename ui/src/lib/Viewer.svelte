@@ -156,7 +156,7 @@
     else if (k === "l" && !ctrl && item) actions.copyDiscordLinks([item.id]);
     else if (k === "i" && !ctrl) toggleInfo();
     else if (k === "t" && !ctrl && item) actions.addTags([item.id]);
-    else if (k === "e" && !ctrl && (item?.kind === "video" || item?.kind === "gif") && store.view !== "trash") openEditor();
+    else if (k === "e" && !ctrl && (item?.kind === "video" || item?.kind === "gif" || item?.kind === "image") && store.view !== "trash") openEditor();
     else if (k === "p" && !ctrl && !e.shiftKey && item && store.view !== "trash") actions.togglePin([item.id]);
     else if (k === "c" && !ctrl && !e.shiftKey && item && item.kind !== "text" && item.kind !== "audio" && store.view !== "trash") openMaker();
     else if ((e.key === "+" || e.key === "=") && !ctrl) zoomTo(scale * 1.25);
@@ -175,7 +175,8 @@
   function openEditor() {
     if (!item) return;
     video?.pause();
-    store.editId = item.id;
+    if (item.kind === "image") store.pictureIds = [item.id];
+    else store.editId = item.id;
   }
 
   function openMaker() {
@@ -191,7 +192,7 @@
   }
 </script>
 
-<svelte:window onkeydowncapture={(e) => !store.tagIds && store.editId == null && store.textId == null && onKey(e)} />
+<svelte:window onkeydowncapture={(e) => !store.tagIds && store.editId == null && store.textId == null && store.pictureIds == null && onKey(e)} />
 
 {#if item}
   <div class="viewer" class:info={showInfo} role="presentation" onpointerdown={(e) => e.target === e.currentTarget && (store.viewerId = null)}>
@@ -215,6 +216,8 @@
         {/if}
         {#if (item.kind === "video" || item.kind === "gif") && store.view !== "trash"}
           <button onclick={openEditor} title="Trim, cut out parts or remove the sound (E)"><Icon name="scissors" />Edit</button>
+        {:else if item.kind === "image" && store.view !== "trash"}
+          <button onclick={openEditor} title="Crop, turn, blur or stitch pictures together (E)"><Icon name="crop" />Edit</button>
         {/if}
         {#if item.kind !== "audio" && store.view !== "trash"}
           <button onclick={openMaker} title="Put text on it, as a new meme (C)"><Icon name="type" />Add text</button>

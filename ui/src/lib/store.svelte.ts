@@ -70,6 +70,8 @@ class AppStore {
   tagMode = $state(false);
   /** The video open in the editor. */
   editId = $state<number | null>(null);
+  /** The pictures open in the picture editor: the first is the meme, the rest are stitched to it. */
+  pictureIds = $state<number[] | null>(null);
   /** The meme that is getting text on it (MemeMaker.svelte). */
   textId = $state<number | null>(null);
   /** Memes whose tags are being edited in the tag dialog (T). */
@@ -227,7 +229,7 @@ class AppStore {
    */
   async backgroundRefresh(mine = false) {
     this.refreshSidebarSoon();
-    const open = this.viewerId != null || this.tagIds != null || this.tagMode || this.editId != null || this.textId != null;
+    const open = this.viewerId != null || this.tagIds != null || this.tagMode || this.editId != null || this.textId != null || this.pictureIds != null;
     const busy = open || this.scrolled || (!mine && (this.picking || this.selected.size > 1));
     if (!busy) return this.search();
     const probe = Math.min(60, this.items.length);
@@ -271,6 +273,13 @@ class AppStore {
   patchItem(id: number, patch: Partial<ItemSummary>) {
     const i = this.#index.get(id);
     if (i != null) this.items[i] = { ...this.items[i], ...patch };
+  }
+
+  /** One video, GIF or picture can be edited; several pictures can be stitched together. */
+  canEdit(ids: number[]): boolean {
+    const list = ids.map((id) => this.items[this.indexOf(id)]);
+    if (list.length === 1) return !!list[0] && ["video", "gif", "image"].includes(list[0].kind);
+    return list.length > 1 && list.length <= 12 && list.every((it) => it?.kind === "image");
   }
 
   indexOf(id: number): number {
@@ -519,6 +528,14 @@ export function confirm(title: string, message: string, opts: { confirmLabel?: s
 
 /** Shared action helpers used by the grid, context menu, detail panel and shortcuts. */
 export const actions = {
+  /** Open the editor that fits: videos and GIFs, or pictures (several are stitched). */
+  edit(ids: number[]): boolean {
+    if (!store.canEdit(ids)) return false;
+    const first = store.items[store.indexOf(ids[0])];
+    if (first.kind === "image") store.pictureIds = [...ids];
+    else store.editId = first.id;
+    return true;
+  },
   async copyFiles(ids: number[]) {
     const textOnly = ids.map((id) => store.items[store.indexOf(id)]).filter(Boolean);
     if (textOnly.length === 1 && textOnly[0].kind === "text") return actions.copyText(textOnly[0].id);

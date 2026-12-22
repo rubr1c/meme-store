@@ -823,6 +823,31 @@ pub async fn add_text(app: AppHandle, state: State<'_, AppState>, id: i64, overl
     add_made(&state, &item, &tmp, "meme", made??, false)
 }
 
+/// Save a picture made in the picture editor (cropped, blurred, stitched) as a new meme with
+/// the original's folders and tags. `data` is the finished file in base64, `ext` "png" or
+/// "jpg". With `replace` the original goes to the trash.
+#[tauri::command]
+pub async fn add_picture(state: State<'_, AppState>, id: i64, data: String, ext: String, replace: bool) -> CmdResult<i64> {
+    use base64::Engine;
+    let ext = match ext.as_str() {
+        "png" => "png",
+        "jpg" | "jpeg" => "jpg",
+        _ => return Err(CmdError("pictures are saved as PNG or JPEG".into())),
+    };
+    let item = state.lib.get_item(id)?;
+    if item.summary.kind != Kind::Image {
+        return Err(CmdError("only pictures can be edited here".into()));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| CmdError(format!("reading the picture: {e}")))?;
+    // Only a real picture goes into the library.
+    if image::guess_format(&bytes).is_err() {
+        return Err(CmdError("that is not a picture".into()));
+    }
+    let tmp = state.lib.storage.tmp_path(&format!("picture-{id}-{}.{ext}", now_ms()));
+    std::fs::write(&tmp, bytes).map_err(|e| CmdError(e.to_string()))?;
+    add_made(&state, &item, &tmp, "edited", ext, replace)
+}
+
 /// Save a video's sound as a meme of its own (an MP3), with the video's folders, tags, title
 /// and note. The video stays as it is. Returns the new meme's id.
 #[tauri::command]

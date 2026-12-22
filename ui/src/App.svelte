@@ -24,6 +24,7 @@
   import TagMode from "./lib/TagMode.svelte";
   import VideoEditor from "./lib/VideoEditor.svelte";
   import MemeMaker from "./lib/MemeMaker.svelte";
+  import PictureEditor from "./lib/PictureEditor.svelte";
   import SettingsDialog from "./lib/SettingsDialog.svelte";
   import ShortcutsDialog from "./lib/ShortcutsDialog.svelte";
 
@@ -221,7 +222,7 @@
       return;
     }
     // Dialogs handle their own keys.
-    if (store.viewerId != null || store.editId != null || store.textId != null || store.picker || store.duplicatesOpen || store.tagIds || store.tagMode || store.showSettings || store.showShortcuts) return;
+    if (store.viewerId != null || store.editId != null || store.textId != null || store.pictureIds != null || store.picker || store.duplicatesOpen || store.tagIds || store.tagMode || store.showSettings || store.showShortcuts) return;
     if (e.key === "?" || (e.key === "/" && e.shiftKey)) {
       e.preventDefault();
       store.showShortcuts = true;
@@ -258,11 +259,9 @@
       actions.toggleFavorite(ids);
     } else if (e.key.toLowerCase() === "p" && !ctrl && !e.shiftKey && ids.length && store.view !== "trash") {
       actions.togglePin(ids);
-    } else if (e.key.toLowerCase() === "e" && !ctrl && !e.shiftKey && ids.length === 1 && store.view !== "trash") {
-      const it = store.items[store.indexOf(ids[0])];
-      if (it?.kind !== "video" && it?.kind !== "gif") return;
+    } else if (e.key.toLowerCase() === "e" && !ctrl && !e.shiftKey && ids.length && store.view !== "trash") {
+      if (!actions.edit(ids)) return;
       e.preventDefault();
-      store.editId = it.id;
     } else if (e.key.toLowerCase() === "c" && !ctrl && !e.shiftKey && ids.length === 1 && store.view !== "trash") {
       const it = store.items[store.indexOf(ids[0])];
       if (!it || it.kind === "text" || it.kind === "audio") return;
@@ -358,6 +357,9 @@
 {/if}
 {#if store.textId != null}
   {#key store.textId}<MemeMaker id={store.textId} />{/key}
+{/if}
+{#if store.pictureIds}
+  {#key store.pictureIds}<PictureEditor ids={store.pictureIds} />{/key}
 {/if}
 {#if store.tagMode}
   <TagMode />
