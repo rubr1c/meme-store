@@ -22,10 +22,15 @@ export function speedAt(points: SpeedPoint[], t: number): number {
   return points[points.length - 1].v;
 }
 
-/** How long clips of the original (seconds) play along the curve. */
-export function playLength(clips: { a: number; b: number }[], points: SpeedPoint[]): number {
+/** How long clips of the original (seconds) play along the curve. A clip with `hold` is a freeze
+ *  frame: the picture at `a` for that long, at the speed of that place. */
+export function playLength(clips: { a: number; b: number; hold?: number }[], points: SpeedPoint[]): number {
   let out = 0;
   for (const c of clips) {
+    if (c.hold) {
+      out += c.hold / speedAt(points, c.a);
+      continue;
+    }
     const n = Math.min(4000, Math.max(1, Math.ceil((c.b - c.a) / 0.02)));
     const dt = (c.b - c.a) / n;
     for (let i = 0; i < n; i++) out += dt / speedAt(points, c.a + (i + 0.5) * dt);

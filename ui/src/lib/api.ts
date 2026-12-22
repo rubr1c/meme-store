@@ -25,6 +25,18 @@ export interface ItemSummary {
   template: boolean;
 }
 
+/** The video editor's effects. Times are ms; `holds[i]` > 0 makes clip `i` a freeze frame. */
+export interface EditFx {
+  holds: number[];
+  /** 0 = as it plays, 1 = backwards, 2 = there and back. */
+  reverse: number;
+  fry: number;
+  bass: number;
+  zoom: { x: number; y: number; scale: number; from_ms: number; to_ms: number } | null;
+  music: { id: number; volume: number; at_ms: number } | null;
+  as_gif: boolean;
+}
+
 /** A popular blank meme from the internet (not in the library until it is picked). */
 export interface PopularTemplate { id: string; name: string; url: string; width: number; height: number }
 
@@ -172,8 +184,13 @@ export const api = {
   restoreItems: (ids: number[]) => invoke<number>("restore_items", { ids }),
   emptyTrash: () => invoke<number>("empty_trash"),
   /** Copy so it fits Discord's limit: the file, or a shrunk copy of it. */
-  editVideo: (id: number, edit: { keep: [number, number][]; mute: boolean; crop: [number, number, number, number] | null; speed: number; curve?: [number, number][] | null }, replace: boolean) =>
-    invoke<{ id: number; replaced: boolean }>("edit_video", { id, ...edit, replace }),
+  editVideo: (
+    id: number,
+    edit: { keep: [number, number][]; mute: boolean; crop: [number, number, number, number] | null; speed: number; curve?: [number, number][] | null; fx?: EditFx | null },
+    replace: boolean,
+  ) => invoke<{ id: number; replaced: boolean }>("edit_video", { id, ...edit, replace }),
+  /** A picture (as the editor made it, base64; or the meme's own file) with a sound under it: a new video meme. */
+  pictureWithSound: (id: number, data: string | null, sound: number) => invoke<number>("picture_with_sound", { id, data, sound }),
   /** What the editor plays for a GIF: an MP4 made from it. */
   editSource: (id: number) => invoke<string>("edit_source", { id }),
   /** Put drawn text (a base64 PNG of w × (h + bar)) on a meme; returns the new meme's id. */

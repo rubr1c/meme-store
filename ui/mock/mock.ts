@@ -473,11 +473,14 @@ mockIPC(
           emit("edit-progress", { id: args.id, progress: Math.min(1, p) });
         }
         const id = Math.max(...items.map((i) => i.id)) + 1;
+        (window as any).lastEdit = args; // to look at from the console
         const points = (args.curve ?? []).map(([t, v]: [number, number]) => ({ t, v }));
-        const ms = points.length
-          ? playLength(args.keep.map(([a, b]: [number, number]) => ({ a, b })), points)
-          : args.keep.reduce((s: number, [a, b]: [number, number]) => s + b - a, 0) / (args.speed ?? 1);
-        items.push({ ...src, id, source_name: src.source_name.replace(/\.\w+$/, "") + ` (edited).${src.ext}`, duration_ms: ms, folders: [...src.folders], tags: src.tags.map((t) => ({ ...t })), size: Math.round(src.size * 0.5) });
+        const parts = args.keep.map(([a, b]: [number, number], i: number) => ((args.fx?.holds?.[i] ?? 0) > 0 ? { a, b: a, hold: args.fx.holds[i] } : { a, b }));
+        const joined = parts.reduce((s: number, c: { a: number; b: number; hold?: number }) => s + (c.hold ?? c.b - c.a), 0);
+        const ms = (points.length ? playLength(parts, points) : joined / (args.speed ?? 1)) * (args.fx?.reverse === 2 ? 2 : 1);
+        // A video saved as a GIF is a GIF; a GIF that got a sound is a video.
+        const made = args.fx?.as_gif ? { kind: "gif" as const, ext: "gif" } : src.kind === "gif" && args.fx?.music ? { kind: "video" as const, ext: "mp4" } : { kind: src.kind, ext: src.ext };
+        items.push({ ...src, ...made, id, source_name: src.source_name.replace(/\.\w+$/, "") + ` (edited).${made.ext}`, duration_ms: ms, folders: [...src.folders], tags: src.tags.map((t) => ({ ...t })), size: Math.round(src.size * 0.5) });
         if (args.replace) trashed.set(args.id, Date.now());
         return { id, replaced: args.replace };
       }

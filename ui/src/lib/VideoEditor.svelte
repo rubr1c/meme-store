@@ -3,7 +3,8 @@
   import { listen } from "@tauri-apps/api/event";
   import Icon from "./Icon.svelte";
   import { store, toast, confirm } from "./store.svelte";
-  import { api, fileSrc, displayName, type ItemDetail } from "./api";
+  import MemePick from "./MemePick.svelte";
+  import { api, fileSrc, displayName, type ItemDetail, type ItemSummary } from "./api";
   import { speedAt, playLength, SLOWEST, FASTEST, type SpeedPoint } from "./speedCurve";
 
   // A small clip editor in the style of Medal / CapCut. The video is a clip on the timeline:
@@ -13,9 +14,16 @@
   // dragged up and down, so the speed stays with the footage when clips are cut. Nothing is
   // written until Save: ffmpeg then renders the clips (see crates/media/src/edit.rs). A GIF plays
   // here as an MP4 made from it, but the edit is cut from the GIF itself (gifedit.rs).
+  // Effects: a freeze frame is a clip of its own (one picture that lasts), backwards and
+  // there-and-back turn the whole result around, zoom grows the picture around a point between
+  // two moments on the timeline, deep-fry and bass boost are sliders, and a sound from the
+  // library can be laid over it. A video can be saved as a GIF.
   let { id }: { id: number } = $props();
 
-  type Clip = { a: number; b: number };
+  /** A part of the original, or (with `hold`) the picture at `a` standing still that long. */
+  type Clip = { a: number; b: number; hold?: number };
+  /** How long a clip is on the timeline. */
+  const len = (c: Clip) => c.hold ?? c.b - c.a;
   type Box = { x: number; y: number; w: number; h: number };
   const FRAME = 1 / 30;
   const MIN = 0.1;
@@ -63,6 +71,18 @@
   let held = $state<number | null>(null);
   let crop = $state<Box>({ ...FULL });
   let ratio = $state<number | "orig" | null>(null);
+  /** 0 = as it plays, 1 = backwards, 2 = forwards and then back. */
+  let reverse = $state<0 | 1 | 2>(0);
+  let fry = $state(0);
+  let bass = $state(0);
+  /** Zoom in on a point of the (cropped) picture: 1x at `from`, `scale` at `to` (timeline seconds). */
+  let zoomFx = $state<{ x: number; y: number; scale: number; from: number; to: number } | null>(null);
+  /** A sound laid over the result; `at` is where it starts, in seconds of the result. */
+  let music = $state<{ id: number; name: string; src: string; volume: number; at: number } | null>(null);
+  /** Save a video as a GIF. */
+  let asGif = $state(false);
+  let picking = $state(false);
+  let tune = $state<HTMLAudioElement>();
   /** While dragging a clip's left end: how far (px) the clips from `i` on are pushed, so the
    *  end stays under the pointer; the gap closes when you let go. */
   let shift = $state<{ i: number; px: number } | null>(null);
@@ -78,29 +98,41 @@
     let s = 0;
     for (const c of clips) {
       out.push(s);
-      s += c.b - c.a;
+      s += len(c);
     }
     return out;
   });
-  let total = $derived(clips.reduce((s, c) => s + c.b - c.a, 0));
+  let total = $derived(clips.reduce((s, c) => s + len(c), 0));
   let pps = $derived(dur ? (baseW * zoom) / dur : 100);
   let laneW = $derived(Math.max(total, dur) * pps);
   let cropped = $derived(crop.x > 0.001 || crop.y > 0.001 || crop.w < 0.999 || crop.h < 0.999);
   let cropPx = $derived({ w: Math.round((crop.w * vw) / 2) * 2, h: Math.round((crop.h * vh) / 2) * 2 });
   let sped = $derived(curve ? curve.some((p) => p.v !== 1) : speed !== 1);
-  let changed = $derived(mute || cropped || sped || clips.length !== 1 || (clips[0] && (clips[0].a > 0.01 || clips[0].b < dur - 0.01)));
+  let changed = $derived(
+    mute || cropped || sped || clips.length !== 1 || (clips[0] && (clips[0].a > 0.01 || clips[0].b < dur - 0.01)) || reverse !== 0 || fry > 0 || bass > 0 || !!zoomFx || !!music || asGif,
+  );
   /** How long the result plays. */
-  let outLen = $derived(curve ? playLength(clips, curve) : total / speed);
+  let outLen = $derived((curve ? playLength(clips, curve) : total / speed) * (reverse === 2 ? 2 : 1));
+  /** The result has a sound (so the bass can be boosted). */
+  let sounding = $derived(!asGif && ((!gif && !mute) || !!music));
+  /** How far in the picture is at the playhead. */
+  let zoomNow = $derived.by(() => {
+    if (!zoomFx) return 1;
+    const span = zoomFx.to - zoomFx.from;
+    if (span < 0.02) return T >= zoomFx.from ? zoomFx.scale : 1;
+    const u = clamp((T - zoomFx.from) / span, 0, 1);
+    return 1 + (zoomFx.scale - 1) * u * u * (3 - 2 * u);
+  });
   /** The curve's line over each clip, and the points that lie in a clip. */
   let lines = $derived.by(() => {
     if (!curve) return [];
     const pts = curve;
     return clips.map((c, i) => {
-      const w = (c.b - c.a) * pps;
+      const w = len(c) * pps;
       const n = Math.max(2, Math.min(4000, Math.ceil(w / 3)));
       let d = "";
       for (let k = 0; k <= n; k++) {
-        const t = c.a + ((c.b - c.a) * k) / n;
+        const t = c.hold ? c.a : c.a + ((c.b - c.a) * k) / n;
         d += `${k ? "L" : "M"}${((w * k) / n).toFixed(1)} ${yOf(speedAt(pts, t)).toFixed(1)}`;
       }
       return { i, d };
@@ -110,7 +142,7 @@
     if (!curve) return [];
     const out: { j: number; i: number; x: number; y: number; v: number }[] = [];
     curve.forEach((p, j) => {
-      const i = clips.findIndex((c) => p.t >= c.a - 1e-6 && p.t <= c.b + 1e-6);
+      const i = clips.findIndex((c) => !c.hold && p.t >= c.a - 1e-6 && p.t <= c.b + 1e-6);
       if (i >= 0) out.push({ j, i, x: (starts[i] + p.t - clips[i].a) * pps, y: yOf(p.v), v: p.v });
     });
     return out;
@@ -132,7 +164,34 @@
     });
     return () => {
       un.then((f) => f());
+      boost?.ctx.close().catch(() => {});
     };
+  });
+
+  /** The preview's sound goes through this once the bass is boosted, so it sounds like the result. */
+  let boost: { ctx: AudioContext; shelf: BiquadFilterNode; gain: GainNode } | null = null;
+  $effect(() => {
+    const b = sounding ? bass : 0;
+    if (!video || (!boost && b <= 0)) return;
+    if (!boost) {
+      try {
+        const ctx = new AudioContext();
+        const shelf = ctx.createBiquadFilter();
+        shelf.type = "lowshelf";
+        shelf.frequency.value = 110;
+        const gain = ctx.createGain();
+        // Louder than full is cut off flat, as in the result.
+        const top = ctx.createWaveShaper();
+        top.curve = new Float32Array([-1, 1]);
+        ctx.createMediaElementSource(video).connect(shelf).connect(gain).connect(top).connect(ctx.destination);
+        boost = { ctx, shelf, gain };
+      } catch {
+        return;
+      }
+    }
+    boost.shelf.gain.value = 20 * b;
+    boost.gain.gain.value = 10 ** ((16 * b) / 20);
+    boost.ctx.resume().catch(() => {});
   });
 
   $effect(() => {
@@ -178,7 +237,7 @@
 
   // ---- history
 
-  const snap = () => JSON.stringify({ clips, mute, speed, curve, crop, ratio });
+  const snap = () => JSON.stringify({ clips, mute, speed, curve, crop, ratio, reverse, fry, bass, zoomFx, music, asGif });
   function snapshot() {
     past.push(snap());
     if (past.length > 100) past.shift();
@@ -188,7 +247,7 @@
     const s = from.pop();
     if (!s) return;
     to.push(snap());
-    ({ clips, mute, speed, curve, crop, ratio } = JSON.parse(s));
+    ({ clips, mute, speed, curve, crop, ratio, reverse, fry, bass, zoomFx, music, asGif } = JSON.parse(s));
     selected = null;
     seek(Math.min(T, total));
   }
@@ -206,45 +265,109 @@
     T = clamp(x, 0, total);
     cur = clipAt(Math.min(T, total - 1e-3));
     const c = clips[cur];
-    if (video && c) video.currentTime = clamp(c.a + (T - starts[cur]), c.a, c.b);
+    if (video && c) video.currentTime = c.hold ? c.a : clamp(c.a + (T - starts[cur]), c.a, c.b);
+    if (playing) {
+      startClip();
+      syncTune(true);
+    }
   }
   /** The time in the original video under the playhead. */
-  const srcNow = () => (clips[cur] ? clips[cur].a + (T - starts[cur]) : 0);
+  const srcNow = () => (clips[cur] ? (clips[cur].hold ? clips[cur].a : clips[cur].a + (T - starts[cur])) : 0);
+  /** How fast the edit plays at the playhead. */
+  const rateNow = () => (curve ? speedAt(curve, srcNow()) : speed);
+  /** When second `x` of the timeline plays in the result. */
+  function outAt(x: number) {
+    if (!curve) return x / speed;
+    const upTo: Clip[] = [];
+    for (let i = 0; i < clips.length && starts[i] < x; i++) {
+      const c = clips[i];
+      const part = Math.min(len(c), x - starts[i]);
+      upTo.push(c.hold ? { ...c, hold: part } : { a: c.a, b: c.a + part });
+    }
+    return playLength(upTo, curve);
+  }
 
+  // Playing is kept here, not by the <video>: a freeze frame goes on while the video stands
+  // still, and backwards the picture is looked up frame by frame.
+  let lastTick = 0;
+  let tuneChecked = 0;
+  function stop() {
+    playing = false;
+    video?.pause();
+    tune?.pause();
+  }
   function togglePlay() {
+    if (!video || !clips.length) return;
+    if (playing) return stop();
+    if (reverse === 1 ? T <= 0.03 : T >= total - 0.03) seek(reverse === 1 ? total : 0);
+    playing = true;
+    lastTick = performance.now();
+    startClip();
+    syncTune(true);
+  }
+  /** Start what is under the playhead. */
+  function startClip() {
+    const c = clips[cur];
+    if (!video || !c) return;
+    if (c.hold || reverse === 1) video.pause();
+    else video.play().catch(() => {});
+  }
+  function nextClip() {
     if (!video) return;
-    if (!video.paused) return video.pause();
-    if (T >= total - 0.03) seek(0);
-    video.play();
+    if (cur < clips.length - 1) {
+      cur++;
+      video.currentTime = clips[cur].a;
+      T = starts[cur];
+      startClip();
+    } else {
+      T = total;
+      stop();
+    }
   }
   /** While playing: go from clip to clip, stop at the end, keep the playhead in view. */
-  function follow() {
-    if (!video || video.paused) return;
+  function follow(now: number) {
+    if (!video || !playing) return;
+    const dt = Math.min(0.5, Math.max(0, (now - lastTick) / 1000));
+    lastTick = now;
     const c = clips[cur];
-    if (!c) return;
-    pace();
-    const s = video.currentTime;
-    if (s >= c.b - 0.015) {
-      if (cur < clips.length - 1) {
-        cur++;
-        video.currentTime = clips[cur].a;
-        T = starts[cur];
-      } else {
-        video.pause();
-        T = total;
-      }
-    } else if (s < c.a - 0.15) video.currentTime = c.a;
-    else T = starts[cur] + (s - c.a);
+    if (!c) return stop();
+    if (reverse === 1) {
+      T = Math.max(0, T - dt * rateNow());
+      cur = clipAt(Math.min(T, total - 1e-3));
+      const k = clips[cur];
+      if (!video.seeking) video.currentTime = k.hold ? k.a : clamp(k.a + (T - starts[cur]), k.a, k.b);
+      if (T <= 0) stop();
+    } else if (c.hold) {
+      T += dt * rateNow();
+      if (T >= starts[cur] + c.hold - 1e-3) nextClip();
+    } else {
+      pace();
+      const s = video.currentTime;
+      if (s >= c.b - 0.015 || video.ended) nextClip();
+      else if (s < c.a - 0.15) video.currentTime = c.a;
+      else T = starts[cur] + (s - c.a);
+    }
+    if (now - tuneChecked > 250) syncTune(false);
     if (scroller && zoom > 1) {
       const x = T * pps;
       if (x < scroller.scrollLeft || x > scroller.scrollLeft + scroller.clientWidth - 60) scroller.scrollLeft = x - 60;
     }
   }
+  /** Keep the added sound in step with the playhead (it plays in the result's time). */
+  function syncTune(jump: boolean) {
+    tuneChecked = performance.now();
+    if (!tune || !music) return;
+    tune.volume = clamp(music.volume, 0, 1);
+    const want = outAt(T) - music.at;
+    if (!playing || reverse === 1 || asGif || want < 0 || want >= (tune.duration || 1e9)) return tune.pause();
+    if (jump || tune.paused || Math.abs(tune.currentTime - want) > 0.3) tune.currentTime = want;
+    if (tune.paused) tune.play().catch(() => {});
+  }
   $effect(() => {
     if (!playing) return;
     let raf = 0;
-    const loop = () => {
-      follow();
+    const loop = (now: number) => {
+      follow(now);
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
@@ -257,6 +380,7 @@
     const i = clipAt(Math.min(T, total - 1e-3));
     const c = clips[i];
     const s = srcNow();
+    if (c?.hold) return toast("A freeze frame can't be split: drag its ends to make it longer or shorter", "info");
     if (!c || s - c.a < MIN || c.b - s < MIN) return toast("Move the playhead inside a clip to split it", "info");
     snapshot();
     clips = [...clips.slice(0, i), { a: c.a, b: s }, { a: s, b: c.b }, ...clips.slice(i + 1)];
@@ -276,15 +400,103 @@
     const i = clipAt(Math.min(T, total - 1e-3));
     const c = clips[i];
     const s = srcNow();
-    if (!c || s - c.a < MIN || c.b - s < MIN) return;
+    if (!c || c.hold || s - c.a < MIN || c.b - s < MIN) return;
     snapshot();
     clips = clips.map((k, j) => (j !== i ? k : side === "before" ? { a: s, b: k.b } : { a: k.a, b: s }));
     seek(side === "before" ? starts[i] : starts[i] + (s - c.a));
   }
   function toggleMute() {
-    if (gif) return;
+    if (gif || asGif) return;
     snapshot();
     mute = !mute;
+  }
+
+  // ---- effects
+
+  /** F: hold the picture under the playhead for a second (drag the still's ends for longer). */
+  function freeze() {
+    const i = clipAt(Math.min(T, total - 1e-3));
+    const c = clips[i];
+    if (!c) return;
+    if (c.hold) return toast("That is a freeze frame already: drag its ends to change how long it lasts", "info");
+    stop();
+    const s = clamp(srcNow(), c.a, c.b);
+    const before = s - c.a >= 0.05;
+    snapshot();
+    const parts: Clip[] = [];
+    if (before) parts.push({ a: c.a, b: s });
+    parts.push({ a: s, b: s, hold: 1 });
+    if (c.b - s >= 0.05) parts.push({ a: s, b: c.b });
+    clips = [...clips.slice(0, i), ...parts, ...clips.slice(i + 1)];
+    selected = i + (before ? 1 : 0);
+    seek(starts[selected]);
+  }
+  function setReverse(r: 0 | 1 | 2) {
+    if (r === reverse) return;
+    stop();
+    snapshot();
+    reverse = r;
+  }
+  function setGif(on: boolean) {
+    if (on === asGif) return;
+    stop();
+    snapshot();
+    asGif = on;
+  }
+  function toggleZoom() {
+    snapshot();
+    zoomFx = zoomFx ? null : { x: 0.5, y: 0.5, scale: 2, from: 0, to: total };
+  }
+  /** Put the start or the end of the zoom at the playhead. */
+  function zoomAt(side: "from" | "to") {
+    if (!zoomFx) return;
+    snapshot();
+    zoomFx = side === "from" ? { ...zoomFx, from: T, to: Math.max(T, zoomFx.to) } : { ...zoomFx, to: T, from: Math.min(T, zoomFx.from) };
+  }
+  /** Drag the target onto the spot that is zoomed in on. */
+  function dragTarget(e: PointerEvent) {
+    if (e.button !== 0 || !frame || !zoomFx) return;
+    e.stopPropagation();
+    e.preventDefault();
+    snapshot();
+    const r = frame.getBoundingClientRect();
+    drag((ev) => {
+      if (!zoomFx) return;
+      const x = ((ev.clientX - r.left) / r.width - crop.x) / crop.w;
+      const y = ((ev.clientY - r.top) / r.height - crop.y) / crop.h;
+      zoomFx = { ...zoomFx, x: clamp(x, 0, 1), y: clamp(y, 0, 1) };
+    }, (moved) => !moved && past.pop());
+  }
+  /** Drag an end of the zoom's bar on the timeline. */
+  function dragZoom(e: PointerEvent, side: "from" | "to") {
+    if (e.button !== 0 || !zoomFx) return;
+    e.stopPropagation();
+    e.preventDefault();
+    snapshot();
+    drag((ev) => {
+      if (!zoomFx) return;
+      const x = clamp(xAt(ev) / pps, 0, total);
+      zoomFx = side === "from" ? { ...zoomFx, from: Math.min(x, zoomFx.to) } : { ...zoomFx, to: Math.max(x, zoomFx.from) };
+    }, (moved) => !moved && past.pop());
+  }
+  function pickTune(it: ItemSummary) {
+    picking = false;
+    const file = fileSrc(it.media_path);
+    if (!file) return;
+    stop();
+    snapshot();
+    music = { id: it.id, name: displayName(it), src: file, volume: 1, at: 0 };
+  }
+  function removeTune() {
+    stop();
+    snapshot();
+    music = null;
+  }
+  /** The added sound starts where the playhead is. */
+  function tuneHere() {
+    if (!music) return;
+    snapshot();
+    music = { ...music, at: Math.round(outAt(T) * 100) / 100 };
   }
   function setSpeed(s: number) {
     if (s === speed && !curve) return;
@@ -397,7 +609,7 @@
     if (e.button !== 0 || !dur) return;
     e.preventDefault();
     selected = select;
-    video?.pause();
+    stop();
     seek(xAt(e) / pps);
     drag((ev) => seek(xAt(ev) / pps));
   }
@@ -406,7 +618,7 @@
     if (e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
-    video?.pause();
+    stop();
     snapshot();
     selected = i;
     const c0 = { ...clips[i] };
@@ -415,6 +627,13 @@
     drag(
       (ev) => {
         let d = (ev.clientX - x0) / pps;
+        if (c0.hold) {
+          // A freeze frame: its ends only make it longer or shorter.
+          const h = clamp(c0.hold + (side === "b" ? d : -d), MIN, 30);
+          clips[i] = { ...c0, hold: h };
+          if (side === "a") shift = { i, px: (c0.hold - h) * pps };
+          return;
+        }
         if (side === "b") {
           // Snap the end onto the playhead.
           const edge = (starts[i] + (c0.b - c0.a) + d) * pps;
@@ -434,7 +653,7 @@
       (moved) => {
         shift = null;
         if (!moved) past.pop();
-        seek(side === "a" ? starts[i] : starts[i] + clips[i].b - clips[i].a);
+        seek(side === "a" ? starts[i] : starts[i] + len(clips[i]));
       },
     );
   }
@@ -566,13 +785,22 @@
     if (!item || saving != null) return;
     const from = id; // the prop is empty once the editor is closed (Undo)
     if (!changed) return toast("Nothing changed yet", "info");
-    video?.pause();
+    stop();
     saving = 0;
-    const keep = clips.map((c) => [Math.round(c.a * 1000), Math.round(c.b * 1000)] as [number, number]);
+    const keep = clips.map((c) => [Math.round(c.a * 1000), Math.round((c.hold ? c.a : c.b) * 1000)] as [number, number]);
+    const fx = {
+      holds: clips.map((c) => Math.round((c.hold ?? 0) * 1000)),
+      reverse,
+      fry,
+      bass: sounding ? bass : 0,
+      zoom: zoomFx && zoomFx.scale > 1.001 ? { x: zoomFx.x, y: zoomFx.y, scale: zoomFx.scale, from_ms: Math.round(zoomFx.from * 1000), to_ms: Math.round(zoomFx.to * 1000) } : null,
+      music: music && !asGif ? { id: music.id, volume: music.volume, at_ms: Math.round(music.at * 1000) } : null,
+      as_gif: asGif && !gif,
+    };
     const box = cropped && vw && vh ? ([Math.round(crop.x * vw), Math.round(crop.y * vh), cropPx.w, cropPx.h] as [number, number, number, number]) : null;
     try {
       const line = curve ? curve.map((p) => [Math.round(p.t * 1000), Math.round(p.v * 1000) / 1000] as [number, number]) : null;
-      const r = await api.editVideo(from, { keep, mute, crop: box, speed, curve: line }, replace);
+      const r = await api.editVideo(from, { keep, mute, crop: box, speed, curve: line, fx }, replace);
       if (store.viewerId === from && replace) store.viewerId = r.id;
       store.editId = null;
       await store.refreshAll();
@@ -610,7 +838,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if ((e.target as HTMLElement)?.closest?.(".dialog")) return;
+    if (picking || (e.target as HTMLElement)?.closest?.(".dialog")) return;
     const ctrl = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
     if (saving != null) {
@@ -637,6 +865,7 @@
     else if (k === "q") trimTo("before");
     else if (k === "w") trimTo("after");
     else if (k === "m") toggleMute();
+    else if (k === "f") freeze();
     else return;
     e.preventDefault();
     e.stopPropagation();
@@ -662,17 +891,22 @@
     <div class="stage" bind:this={stage}>
       {#if item}
         <div class="frame" bind:this={frame} style:width="{fit.w}px" style:height="{fit.h}px">
-          <!-- svelte-ignore a11y_media_has_caption -->
-          <video
-            bind:this={video}
-            {src}
-            preload="auto"
-            muted={mute}
-            onloadedmetadata={loaded}
-            onplay={() => (playing = true)}
-            onpause={() => (playing = false)}
-            ontimeupdate={follow}
-          ></video>
+          <!-- The zoom is shown inside what the crop keeps. -->
+          <div class="view" style:clip-path={zoomNow > 1.001 ? `inset(${crop.y * 100}% ${(1 - crop.x - crop.w) * 100}% ${(1 - crop.y - crop.h) * 100}% ${crop.x * 100}%)` : undefined}>
+            <!-- svelte-ignore a11y_media_has_caption -->
+            <video
+              bind:this={video}
+              {src}
+              crossorigin="anonymous"
+              preload="auto"
+              muted={mute || asGif}
+              onloadedmetadata={loaded}
+              style:filter={fry > 0 ? `saturate(${1 + 2 * fry}) contrast(${1 + 0.8 * fry}) brightness(${1 + 0.1 * fry})` : undefined}
+              style:transform={zoomFx && zoomNow > 1.001 ? `scale(${zoomNow})` : undefined}
+              style:transform-origin={zoomFx ? `${(crop.x + zoomFx.x * crop.w) * 100}% ${(crop.y + zoomFx.y * crop.h) * 100}%` : undefined}
+            ></video>
+          </div>
+          {#if music}<audio bind:this={tune} src={music.src} preload="auto"></audio>{/if}
           {#if cropped}
             <div class="dim"><div style:left="{crop.x * 100}%" style:top="{crop.y * 100}%" style:width="{crop.w * 100}%" style:height="{crop.h * 100}%"></div></div>
           {/if}
@@ -685,6 +919,16 @@
             {/each}
             {#if cropped}<span class="size mono">{cropPx.w} × {cropPx.h}</span>{/if}
           </div>
+          {#if zoomFx}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div
+              class="target"
+              style:left="{(crop.x + zoomFx.x * crop.w) * 100}%"
+              style:top="{(crop.y + zoomFx.y * crop.h) * 100}%"
+              onpointerdown={dragTarget}
+              title="Drag onto what to zoom in on"
+            ></div>
+          {/if}
         </div>
       {/if}
       {#if !dur && saving == null}<div class="opening faint">Opening the {what}…</div>{/if}
@@ -727,19 +971,80 @@
           </div>
         {/if}
       </section>
-      {#if !gif}
-        <section>
-          <h4>Sound</h4>
-          <button class="switch" class:off={mute} onclick={toggleMute} title="Sound on / off (M)">
-            <span class="knob"></span>{mute ? "Off" : "On"}
+      <section>
+        <h4>Sound</h4>
+        {#if !gif}
+          <button class="switch" class:off={mute || asGif} onclick={toggleMute} disabled={asGif} title="The video's own sound on / off (M)">
+            <span class="knob"></span>{mute || asGif ? "Off" : "On"}
           </button>
-        </section>
-      {/if}
+        {/if}
+        {#if music}
+          <div class="tune" class:first={gif}>
+            <Icon name="music" size={14} /><span title={music.name}>{music.name}</span>
+            <button class="link" onclick={removeTune}>Remove</button>
+          </div>
+          <label class="slide">
+            <span>Loudness</span>
+            <input type="range" min="0.05" max="1" step="0.05" value={music.volume} onpointerdown={snapshot} oninput={(e) => music && (music = { ...music, volume: +e.currentTarget.value })} />
+          </label>
+          <div class="note">
+            <span>Starts at {fmt(music.at)}</span>
+            <button class="link" onclick={tuneHere} title="The sound starts where the playhead is">Start at the playhead</button>
+          </div>
+          {#if gif}<div class="note">With a sound it is saved as a video.</div>{/if}
+        {:else}
+          <div class="pills" class:gap={!gif}>
+            <button class="pill wide" onclick={() => (picking = true)} disabled={asGif} title="Lay a sound from your memes over the {what}"><Icon name="music" size={14} />Add a sound…</button>
+          </div>
+        {/if}
+        {#if sounding}
+          <label class="slide">
+            <span>Bass boost</span>
+            <input type="range" min="0" max="1" step="0.05" value={bass} onpointerdown={snapshot} oninput={(e) => (bass = +e.currentTarget.value)} />
+          </label>
+        {/if}
+      </section>
+      <section>
+        <h4>Effects</h4>
+        <div class="pills">
+          <button class="pill" class:on={reverse === 0} onclick={() => setReverse(0)}>Normal</button>
+          <button class="pill" class:on={reverse === 1} onclick={() => setReverse(1)} title="The result plays backwards">Reverse</button>
+          <button class="pill" class:on={reverse === 2} onclick={() => setReverse(2)} title="Plays forwards, then the same backwards">Boomerang</button>
+          <button class="pill wide" onclick={freeze} title="Hold the picture under the playhead (F)"><Icon name="snow" size={14} />Freeze frame here</button>
+          <button class="pill wide" class:on={!!zoomFx} onclick={toggleZoom} title="Zoom in on a spot of the picture"><Icon name="zoom-in" size={14} />Zoom in on a point</button>
+        </div>
+        {#if zoomFx}
+          <label class="slide">
+            <span>How close</span>
+            <input type="range" min="1.1" max="5" step="0.1" value={zoomFx.scale} onpointerdown={snapshot} oninput={(e) => zoomFx && (zoomFx = { ...zoomFx, scale: +e.currentTarget.value })} />
+            <b class="mono">{zoomFx.scale.toFixed(1)}x</b>
+          </label>
+          <div class="note wrap"><span>Drag the target onto the spot. The bar above the clips is when it zooms in: drag its ends.</span></div>
+          <div class="note">
+            <button class="link" onclick={() => zoomAt("from")}>Start here</button>
+            <button class="link" onclick={() => zoomAt("to")}>Fully in here</button>
+          </div>
+        {/if}
+        <label class="slide">
+          <span>Deep-fry</span>
+          <input type="range" min="0" max="1" step="0.05" value={fry} onpointerdown={snapshot} oninput={(e) => (fry = +e.currentTarget.value)} />
+        </label>
+      </section>
       <section class="out">
         <h4>Result</h4>
+        {#if !gif}
+          <div class="pills two">
+            <button class="pill" class:on={!asGif} onclick={() => setGif(false)}>Video</button>
+            <button class="pill" class:on={asGif} onclick={() => setGif(true)} title="Save it as a GIF: no sound, 480 wide at most, a minute at most">GIF</button>
+          </div>
+        {/if}
         <div class="mono big">{fmt(outLen)}</div>
         <div class="note">
-          {clips.length} {clips.length === 1 ? "clip" : "clips"}{cropped ? ` · ${cropPx.w}×${cropPx.h}` : ""}{curve ? (sped ? " · speed curve" : "") : speed !== 1 ? ` · ${speed}x` : ""}{mute ? " · no sound" : ""}
+          {clips.length} {clips.length === 1 ? "clip" : "clips"}{cropped ? ` · ${cropPx.w}×${cropPx.h}` : ""}{curve ? (sped ? " · speed curve" : "") : speed !== 1 ? ` · ${speed}x` : ""}{reverse === 1
+            ? " · backwards"
+            : reverse === 2
+              ? " · there and back"
+              : ""}{asGif ? " · GIF" : !gif && mute && !music ? " · no sound" : ""}
         </div>
       </section>
     </aside>
@@ -751,11 +1056,14 @@
       <button class="ghost icon" onclick={remove} title="Delete the selected clip (Del)" aria-label="Delete clip"><Icon name="trash" /></button>
       <button class="ghost icon" onclick={() => trimTo("before")} title="Trim away the start of the clip, up to the playhead (Q)" aria-label="Trim start"><Icon name="trim-start" /></button>
       <button class="ghost icon" onclick={() => trimTo("after")} title="Trim away the end of the clip, from the playhead (W)" aria-label="Trim end"><Icon name="trim-end" /></button>
+      <button class="ghost icon" onclick={freeze} title="Freeze frame: hold the picture under the playhead (F)" aria-label="Freeze frame"><Icon name="snow" /></button>
     </div>
     <div class="group center">
       <button class="icon playbtn" onclick={togglePlay} title="Play / pause (Space)" aria-label="Play or pause"><Icon name={playing ? "pause" : "play"} fill /></button>
       <span class="mono time">{fmt(T)} / {fmt(total)}</span>
       {#if curve}<span class="mono now" title="The speed at the playhead">{times(speedAt(curve, srcNow()))}</span>{/if}
+      {#if reverse === 1}<span class="now" title="The result plays backwards: the playhead runs from right to left, without sound here">◀ backwards</span>{/if}
+      {#if reverse === 2}<span class="now" title="The result plays forwards and then back; only the way there is shown here">there &amp; back</span>{/if}
     </div>
     <div class="group right">
       <button class="ghost icon" onclick={undo} title="Undo (Ctrl+Z)" aria-label="Undo"><Icon name="undo" /></button>
@@ -780,20 +1088,35 @@
         {#each ticks.minor as x (x)}<span class="minor" style:left="{x * pps}px"></span>{/each}
         {#each ticks.major as x (x)}<span class="major" style:left="{x * pps}px"><i>{label(x)}</i></span>{/each}
       </div>
+      {#if zoomFx}
+        <div
+          class="zoombar"
+          style:left="{zoomFx.from * pps}px"
+          style:width="{Math.max(0, (zoomFx.to - zoomFx.from) * pps)}px"
+          title="The zoom: 1x where the bar starts, {zoomFx.scale.toFixed(1)}x where it ends, and it stays there"
+        >
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="zend a" onpointerdown={(e) => dragZoom(e, "from")}></div>
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="zend b" onpointerdown={(e) => dragZoom(e, "to")}></div>
+        </div>
+      {/if}
       <div class="track">
         {#each clips as c, i (i)}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
             class="clip"
             class:sel={selected === i}
+            class:still={!!c.hold}
+            title={c.hold ? "A freeze frame: drag its ends to make it longer or shorter" : undefined}
             style:left="{clipLeft(i)}px"
-            style:width="{(c.b - c.a) * pps}px"
+            style:width="{len(c) * pps}px"
             style:background-image={strip ? `url("${strip}")` : undefined}
             style:background-size="{dur * pps}px 100%"
             style:background-position="{-c.a * pps}px 0"
             onpointerdown={(e) => (e.stopPropagation(), scrub(e, i))}
           >
-            <span class="len mono">{(c.b - c.a).toFixed(1)}s</span>
+            <span class="len mono">{#if c.hold}<Icon name="snow" size={10} />{/if}{len(c).toFixed(1)}s</span>
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div class="end a" onpointerdown={(e) => trimDrag(e, i, "a")} title="Drag to trim"></div>
             <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -839,10 +1162,14 @@
     </div>
   </div>
   <div class="hints faint">
-    Drag a clip's ends to trim · <kbd>S</kbd> split · <kbd>Del</kbd> delete clip · <kbd>Q</kbd>/<kbd>W</kbd> trim to the playhead ·
+    Drag a clip's ends to trim · <kbd>S</kbd> split · <kbd>Del</kbd> delete clip · <kbd>Q</kbd>/<kbd>W</kbd> trim to the playhead · <kbd>F</kbd> freeze frame ·
     <kbd>Space</kbd> play · <kbd>←</kbd><kbd>→</kbd> frame · <kbd>Ctrl</kbd>+scroll zoom · drag the picture's corners to crop
   </div>
 </div>
+
+{#if picking}
+  <MemePick title="Add a sound" kinds={["audio", "video"]} onPick={pickTune} onClose={() => (picking = false)} skip={[id]} />
+{/if}
 
 <style>
   .editor {
@@ -894,6 +1221,43 @@
     display: block;
     width: 100%;
     height: 100%;
+  }
+  .view {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+  }
+  .target {
+    position: absolute;
+    width: 34px;
+    height: 34px;
+    margin: -17px 0 0 -17px;
+    border-radius: 50%;
+    border: 2px solid #fff;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7), inset 0 0 0 1px rgba(0, 0, 0, 0.7);
+    cursor: move;
+    z-index: 2;
+  }
+  .target::before,
+  .target::after {
+    content: "";
+    position: absolute;
+    background: #fff;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+  }
+  .target::before {
+    left: 50%;
+    top: 9px;
+    bottom: 9px;
+    width: 2px;
+    margin-left: -1px;
+  }
+  .target::after {
+    top: 50%;
+    left: 9px;
+    right: 9px;
+    height: 2px;
+    margin-top: -1px;
   }
   .crop {
     position: absolute;
@@ -1106,6 +1470,99 @@
   }
   .out .big {
     font-size: 20px;
+  }
+  .pills.two {
+    grid-template-columns: 1fr 1fr;
+    margin-bottom: 10px;
+  }
+  .pills.gap {
+    margin-top: 10px;
+  }
+  .pill:disabled {
+    opacity: 0.45;
+  }
+  .tune {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 10px;
+    font-size: 12px;
+  }
+  .tune.first {
+    margin-top: 0;
+  }
+  .tune span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .slide {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    font-size: 12px;
+    color: #aaa;
+  }
+  .slide span {
+    width: 68px;
+    flex: none;
+  }
+  .slide input {
+    flex: 1;
+    min-width: 0;
+    accent-color: var(--blue);
+  }
+  .slide b {
+    width: 30px;
+    text-align: right;
+    font-weight: 500;
+    font-size: 11px;
+    color: #ddd;
+  }
+  .zoombar {
+    position: absolute;
+    top: 30px;
+    height: 7px;
+    border-radius: 4px;
+    background: linear-gradient(90deg, rgba(61, 139, 255, 0.25), var(--blue));
+    cursor: default;
+    z-index: 2;
+  }
+  .zend {
+    position: absolute;
+    top: -4px;
+    width: 9px;
+    height: 15px;
+    margin-left: -4px;
+    border-radius: 3px;
+    background: #fff;
+    border: 2px solid var(--blue);
+    box-sizing: border-box;
+    cursor: ew-resize;
+  }
+  .zend.a {
+    left: 0;
+  }
+  .zend.b {
+    left: 100%;
+  }
+  .clip.still {
+    border-style: dashed;
+    border-color: #9ad1ff;
+  }
+  .clip.still::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: repeating-linear-gradient(135deg, rgba(120, 190, 255, 0.28) 0 6px, rgba(120, 190, 255, 0.1) 6px 12px);
+    pointer-events: none;
+  }
+  .len :global(svg) {
+    vertical-align: -1px;
+    margin-right: 3px;
   }
   .toolbar {
     display: grid;
