@@ -7,6 +7,7 @@
 //! then with yt-dlp.
 
 pub mod gifs;
+pub mod templates;
 
 use futures_util::StreamExt;
 use reqwest::header::CONTENT_TYPE;
@@ -101,6 +102,7 @@ pub struct Fetcher {
     pub syndication_base: String,
     pub fxtwitter_base: String,
     pub gif_base: String,
+    pub template_base: String,
     /// Swapped for the app's own, kept-current copy once it is ready (see [`keep_ytdlp_current`]).
     ytdlp: std::sync::RwLock<Option<PathBuf>>,
     pub ffmpeg: Option<PathBuf>,
@@ -119,6 +121,7 @@ impl Fetcher {
             syndication_base: "https://cdn.syndication.twimg.com".into(),
             fxtwitter_base: "https://api.fxtwitter.com".into(),
             gif_base: gifs::GIF_BASE.into(),
+            template_base: templates::TEMPLATE_BASE.into(),
             ytdlp: std::sync::RwLock::new(ytdlp),
             ffmpeg,
             max_bytes: DEFAULT_MAX_BYTES,

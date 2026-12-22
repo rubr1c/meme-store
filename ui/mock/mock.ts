@@ -7,7 +7,7 @@ import { playLength } from "../src/lib/speedCurve";
 type Item = {
   id: number; kind: string; ext: string; width: number | null; height: number | null; duration_ms: number | null;
   title: string; source_name: string; favorite: boolean; media_path: string | null; thumb_path: string | null;
-  text_preview: string; on_discord: boolean; tags: { name: string; source: string }[]; folders: number[];
+  text_preview: string; on_discord: boolean; template?: boolean; tags: { name: string; source: string }[]; folders: number[];
   ocr_text: string | null; note: string; text_body: string; size: number; pinned: boolean;
 };
 
@@ -67,6 +67,9 @@ items.push(
   { ...mk(8, "audio", "vine-boom.mp3", 2, ["boom"], null, []), width: null, height: null, duration_ms: 1600, thumb_path: A + "vine-boom.jpg", size: 10_028, on_discord: true },
   { ...mk(9, "audio", "bruh.mp3", null, [], null, []), width: null, height: null, duration_ms: 900, thumb_path: A + "bruh.jpg", size: 5_868 },
 );
+/** Templates, newest first, and the layouts the meme maker kept for them. */
+let templates: number[] = [];
+const templateLayouts = new Map<number, string>();
 /** Pinned memes, in the order they were pinned. */
 let pins: number[] = [8, 1];
 items.forEach((it) => (it.pinned = pins.includes(it.id)));
@@ -116,6 +119,7 @@ function matches(it: Item, q: string): boolean {
     if (t.startsWith("type:")) return it.kind === (t.slice(5) === "sound" ? "audio" : t.slice(5));
     if (t === "is:fav") return it.favorite;
     if (t === "is:pinned") return it.pinned;
+    if (t === "is:template") return !!it.template;
     if (t === "is:recent") return usedAt.has(it.id);
     if (t === "is:untagged") return it.tags.length === 0;
     if (t === "is:nodiscord") return it.kind !== "text" && !it.on_discord;
@@ -156,7 +160,7 @@ mockIPC(
           stats: {
             items: live().length, images: live().filter((i) => i.kind === "image").length, gifs: live().filter((i) => i.kind === "gif").length,
             videos: live().filter((i) => i.kind === "video").length, texts: live().filter((i) => i.kind === "text").length,
-            sounds: live().filter((i) => i.kind === "audio").length, pinned: live().filter((i) => i.pinned).length,
+            sounds: live().filter((i) => i.kind === "audio").length, pinned: live().filter((i) => i.pinned).length, templates: live().filter((i) => i.template).length,
             favorites: live().filter((i) => i.favorite).length,
             untagged: live().filter((i) => !i.tags.length).length, unfiled: live().filter((i) => !i.folders.length).length, on_discord: live().filter((i) => i.on_discord).length,
             not_on_discord: live().filter((i) => i.kind !== "text" && !i.on_discord).length, bytes: 1_234_567,
@@ -168,6 +172,7 @@ mockIPC(
         let list = items.filter((i) => matches(i, r.query));
         if (/is:recent/.test(r.query)) list.sort((a, b) => (usedAt.get(b.id) ?? 0) - (usedAt.get(a.id) ?? 0));
         if (/is:pinned/.test(r.query)) list.sort((a, b) => pins.indexOf(a.id) - pins.indexOf(b.id));
+        if (/is:template/.test(r.query)) list.sort((a, b) => templates.indexOf(a.id) - templates.indexOf(b.id));
         if (r.folder_id != null) {
           const ok = descendants(r.folder_id);
           list = list.filter((i) => i.folders.some((f) => ok.includes(f)));
@@ -188,7 +193,7 @@ mockIPC(
       case "get_item": {
         const it = items.find((i) => i.id === args.id)!;
         return {
-          ...it, hash: "ab".repeat(32),
+          ...it, hash: "ab".repeat(32), template: !!it.template, template_layout: templateLayouts.get(it.id) ?? null,
           folders: it.folders.map((id) => ({ id, name: folders.find((f) => f.id === id)?.name ?? "", path: pathOf(id) })),
           created_at: Date.now() - 86_400_000 * 30,
           added_at: Date.now(),
@@ -203,6 +208,25 @@ mockIPC(
       case "set_favorite":
         for (const it of items) if (args.ids.includes(it.id)) it.favorite = args.favorite;
         return null;
+      case "template_set": {
+        const it = items.find((i) => i.id === args.id)!;
+        templates = templates.filter((id) => id !== args.id);
+        if (args.on) {
+          templates.unshift(args.id);
+          if (args.layout) templateLayouts.set(args.id, args.layout);
+        } else templateLayouts.delete(args.id);
+        it.template = args.on;
+        return null;
+      }
+      case "template_popular":
+        if (new URLSearchParams(location.search).has("offline")) throw "the template list isn't answering: check your connection";
+        return later(() => ["Drake", "Two Buttons", "Distracted Boyfriend", "Change My Mind"].map((name, i) => ({ id: `p${i}`, name, url: A + ["monday.png", "lag.png", "creeper.png", "code-compiles.png"][i], width: 800, height: 600 })), 400);
+      case "template_add": {
+        const id = Math.max(...items.map((i) => i.id)) + 1;
+        items.push({ ...mk(id, "image", args.url.split("/").pop(), null, [], null, []), source_name: `${args.name} (template).png`, template: true });
+        templates.unshift(id);
+        return later(() => id, 500);
+      }
       case "set_pinned":
         pins = pins.filter((id) => args.pinned || !args.ids.includes(id));
         if (args.pinned) pins.push(...args.ids.filter((id: number) => !pins.includes(id)));

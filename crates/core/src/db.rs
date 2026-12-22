@@ -19,6 +19,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration { sql: include_str!("../migrations/006_gifs.sql"), after: None },
     Migration { sql: include_str!("../migrations/007_threads_and_shrunk.sql"), after: None },
     Migration { sql: include_str!("../migrations/008_pins_and_sounds.sql"), after: Some(allow_audio) },
+    Migration { sql: include_str!("../migrations/009_templates.sql"), after: None },
 ];
 
 /// Let `items.kind` be 'audio'. The kinds are a CHECK on the table, and SQLite has no
@@ -524,6 +525,80 @@ mod tests {
         let reader = open_reader(&path).unwrap();
         let kinds: String = reader.query_row("SELECT group_concat(kind, ',') FROM (SELECT kind FROM items ORDER BY id)", [], |r| r.get(0)).unwrap();
         assert_eq!(kinds, "image,video,text,audio,audio");
+        assert_eq!(std::fs::read_dir(dir.path().join("backups")).unwrap().count(), 1, "no second upgrade");
+    }
+
+    /// A library at schema 8 with memes, a pin, a sound, tags, folders and Discord links,
+    /// migrated to the latest: nothing is lost and memes can be made templates.
+    #[test]
+    fn migrates_v8_library_to_templates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            configure(&conn).unwrap();
+            for m in &MIGRATIONS[..8] {
+                conn.execute_batch(m.sql).unwrap();
+            }
+            allow_audio(&conn).unwrap();
+            conn.pragma_update(None, "user_version", 8).unwrap();
+            conn.execute_batch(
+                "INSERT INTO folders(id, parent_id, name, created_at) VALUES (1, NULL, 'reactions', 0);
+                 INSERT INTO items(id, kind, hash, ext, size, width, height, duration_ms, title, note, text_body, source_name, phash, favorite, has_thumb, created_at, added_at, last_used_at, deleted_at, use_count, pinned_at) VALUES
+                   (1, 'image', 'h1', 'png', 10, 640, 480, NULL, 'drake', 'blank', '', 'drake.png', 77, 1, 1, 0, 5, 1000, NULL, 4, 99),
+                   (2, 'video', 'h2', 'mp4', 30, 1280, 720, 9000, 'clip', '', '', 'c.mp4', 79, 0, 1, 0, 7, 2000, 3000, 1, NULL),
+                   (3, 'audio', 'h3', 'mp3', 5, NULL, NULL, 1600, 'boom', '', '', 'boom.mp3', NULL, 0, 1, 0, 8, NULL, NULL, 0, NULL),
+                   (4, 'text', NULL, '', 0, NULL, NULL, NULL, 'pasta', '', 'navy seal', '', NULL, 0, 0, 0, 9, NULL, NULL, 0, NULL);
+                 INSERT INTO item_folders(item_id, folder_id, added_at) VALUES (1, 1, 0), (3, 1, 0);
+                 INSERT INTO tags(id, name) VALUES (1, 'format');
+                 INSERT INTO item_tags(item_id, tag_id, source) VALUES (1, 1, 'manual');
+                 INSERT INTO ocr(item_id, text, engine, done_at) VALUES (1, 'NO YES', 'x', 0);
+                 INSERT INTO discord_refs(id, item_id, guild_id, channel_id, message_id, attachment_id, filename, size, cdn_url, origin, posted_at, shrunk) VALUES
+                   (1, 1, 'g', 'c', 'm1', 'a1', 'drake.png', 10, 'https://cdn/a1', 'imported', 7, 0);
+                 INSERT INTO settings(key, value) VALUES ('picker_hotkey', 'Ctrl+Alt+M');",
+            )
+            .unwrap();
+            for id in 1..=4 {
+                crate::fts::reindex_item(&conn, id).unwrap();
+            }
+        }
+        let everything = |conn: &Connection| -> Vec<String> {
+            let mut out = Vec::new();
+            let items = "SELECT id, kind, hash, ext, size, width, height, duration_ms, title, note, text_body, source_name, folder_id, phash, favorite, has_thumb, created_at, added_at, last_used_at, deleted_at, use_count, pinned_at FROM items ORDER BY id";
+            let tables = ["folders", "item_folders", "tags", "item_tags", "ocr", "discord_refs", "not_duplicates", "settings", "jobs", "import_cursors", "gifs"];
+            for sql in std::iter::once(items.to_string()).chain(tables.iter().map(|t| format!("SELECT * FROM {t}"))) {
+                let mut st = conn.prepare(&sql).unwrap();
+                let n = st.column_count();
+                let rows = st
+                    .query_map([], |r| (0..n).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<Result<Vec<_>, _>>())
+                    .unwrap()
+                    .map(|r| format!("{sql}: {:?}", r.unwrap()));
+                out.extend(rows);
+            }
+            out
+        };
+        let before = everything(&Connection::open(&path).unwrap());
+        assert!(before.len() > 10);
+
+        let conn = open(&path).unwrap();
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v as usize, SCHEMA_VERSION);
+        assert_eq!(std::fs::read_dir(dir.path().join("backups")).unwrap().count(), 1, "a copy from before the upgrade");
+        assert_eq!(everything(&conn), before, "memes, pins, folders, tags, picture text and Discord links untouched");
+        let check: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(check, "ok");
+        let broken: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(broken, 0);
+        let templates: i64 = conn.query_row("SELECT COUNT(*) FROM items WHERE template_at IS NOT NULL OR template_layout IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(templates, 0, "nothing is a template to begin with");
+        conn.execute("UPDATE items SET template_at = 5, template_layout = '{}' WHERE id = 1", []).unwrap();
+        // Sounds are still a kind, and nonsense still is not.
+        conn.execute("INSERT INTO items(id, kind, hash, ext, size, created_at, added_at) VALUES (10, 'audio', 's10', 'mp3', 5, 0, 9)", []).unwrap();
+        assert!(conn.execute("INSERT INTO items(id, kind, hash, ext, size, created_at, added_at) VALUES (11, 'hologram', 's11', 'x', 5, 0, 9)", []).is_err());
+        drop(conn);
+        let again = open(&path).unwrap();
+        let t: i64 = again.query_row("SELECT template_at FROM items WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(t, 5);
         assert_eq!(std::fs::read_dir(dir.path().join("backups")).unwrap().count(), 1, "no second upgrade");
     }
 

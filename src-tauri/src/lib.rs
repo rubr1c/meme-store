@@ -7,6 +7,7 @@ mod picker;
 mod tray;
 mod watch;
 mod state;
+mod templates;
 mod workers;
 
 use meme_core::Library;
@@ -158,6 +159,9 @@ pub fn run() {
             commands::add_text,
             commands::save_sound,
             commands::add_picture,
+            templates::template_set,
+            templates::template_popular,
+            templates::template_add,
             commands::edit_source,
             commands::video_strip,
             commands::discord_copy_limit,

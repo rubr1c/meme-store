@@ -21,7 +21,12 @@ export interface ItemSummary {
   size: number;
   /** Pinned to the top of the quick picker. */
   pinned: boolean;
+  /** A blank meme to start from in the meme maker. */
+  template: boolean;
 }
+
+/** A popular blank meme from the internet (not in the library until it is picked). */
+export interface PopularTemplate { id: string; name: string; url: string; width: number; height: number }
 
 /** A GIF from the picker's GIF search. Not a meme: it has no item, folders or tags. */
 export interface Gif {
@@ -63,6 +68,8 @@ export interface ItemDetail extends ItemSummary {
   upload_error: string | null;
   created_at: number;
   added_at: number;
+  /** A template's text boxes, as the meme maker wrote them (JSON). */
+  template_layout: string | null;
 }
 
 export interface Folder { id: number; parent_id: number | null; name: string; count: number }
@@ -76,6 +83,8 @@ export interface LibraryStats {
   sounds: number;
   /** Memes pinned to the top of the quick picker. */
   pinned: number;
+  /** Blank memes kept as templates. */
+  templates: number;
   /** In the trash (not counted in the others). */
   trashed: number;
 }
@@ -171,6 +180,11 @@ export const api = {
   addText: (id: number, overlay: string, w: number, h: number, bar: number) => invoke<number>("add_text", { id, overlay, w, h, bar }),
   /** Save a picture from the picture editor (the finished file in base64); returns the new meme's id. */
   addPicture: (id: number, data: string, ext: string, replace: boolean) => invoke<number>("add_picture", { id, data, ext, replace }),
+  /** Make a meme a template (or not); `layout` is the meme maker's text boxes as JSON. */
+  templateSet: (id: number, on: boolean, layout: string | null = null) => invoke<void>("template_set", { id, on, layout }),
+  templatePopular: () => invoke<PopularTemplate[]>("template_popular"),
+  /** Add a popular template to the library; resolves to the meme's id. */
+  templateAdd: (url: string, name: string) => invoke<number>("template_add", { url, name }),
   videoStrip: (id: number) => invoke<string | null>("video_strip", { id }),
   copyForDiscord: (id: number) => invoke<{ shrunk: boolean; size: number; original: number; limit_mb: number }>("copy_for_discord", { id }),
   discordCopyLimit: () => invoke<number>("discord_copy_limit"),

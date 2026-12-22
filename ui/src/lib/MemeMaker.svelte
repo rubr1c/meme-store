@@ -61,7 +61,14 @@
   const laid = (t: MemeText, s: { w: number; h: number }) => layText(t.text.trim() ? t : { ...t, text: "Text" }, s.w, s.h);
 
   onMount(() => {
-    api.getItem(id).then((d) => (item = d), (e) => (toast(String(e), "error"), (store.textId = null)));
+    api.getItem(id).then(
+      (d) => {
+        item = d;
+        isTemplate = d.template;
+        useLayout(d.template_layout);
+      },
+      (e) => (toast(String(e), "error"), (store.textId = null)),
+    );
     const un = listen<{ id: number; progress: number }>("edit-progress", (e) => {
       if (e.payload.id === id && saving != null) saving = e.payload.progress;
     });
@@ -101,6 +108,49 @@
     texts = texts.filter((t) => t.id !== i);
     if (selected === i) selected = null;
   }
+  // ---- templates
+
+  let isTemplate = $state(false);
+  /** Where the texts are and how they look, without the words. */
+  const layoutNow = () =>
+    JSON.stringify({ v: 1, bar: { dark: bar.dark, size: bar.size }, texts: texts.map(({ x, y, anchor, w, size, style, color }) => ({ x, y, anchor, w, size, style, color })) });
+  /** Start with a template's text boxes. */
+  function useLayout(json: string | null) {
+    if (!json) return;
+    try {
+      const l = JSON.parse(json);
+      const num = (v: unknown, lo: number, hi: number, d: number) => (typeof v === "number" && isFinite(v) ? clamp(v, lo, hi) : d);
+      const list: MemeText[] = (Array.isArray(l.texts) ? l.texts : []).slice(0, 20).map((t: Record<string, unknown>) => ({
+        id: nextId++,
+        text: "",
+        x: num(t.x, 0, 1, 0.5),
+        y: num(t.y, 0, 1, 0.5),
+        anchor: t.anchor === "top" || t.anchor === "bottom" ? t.anchor : "mid",
+        w: num(t.w, 0.1, 1, 0.6),
+        size: num(t.size, 0.03, 0.6, 0.1),
+        style: STYLES.some((s) => s.s === t.style) ? (t.style as Style) : "classic",
+        color: typeof t.color === "string" && /^#[0-9a-f]{6}$/i.test(t.color) ? t.color : "#ffffff",
+      }));
+      if (!list.length) return;
+      texts = list;
+      bar = { text: "", dark: !!l.bar?.dark, size: num(l.bar?.size, 0.5, 2, 1) };
+      focusText(list[0].id);
+    } catch {
+      /* an unreadable layout: the usual top and bottom text */
+    }
+  }
+  async function keepTemplate(on: boolean) {
+    try {
+      await api.templateSet(id, on, on ? layoutNow() : null);
+      const was = isTemplate;
+      isTemplate = on;
+      toast(on ? (was ? "Template updated: its texts start where they are now" : "Kept as a template: Add memes › From a template") : "No longer a template", "success", 4000);
+      store.refreshAll();
+    } catch (e) {
+      toast(String(e), "error");
+    }
+  }
+
   const nameOf = (t: MemeText) => (t.id === 1 ? "Top text" : t.id === 2 ? "Bottom text" : "Text");
 
   // ---- dragging on the picture
@@ -312,6 +362,17 @@
           </label>
         {/if}
       </section>
+      {#if item?.kind === "image"}
+        <section>
+          <h4>Template</h4>
+          <div class="pills two">
+            <button class="pill" onclick={() => keepTemplate(true)} disabled={saving != null} title="Keeps this picture as a blank meme to start from, with the texts where they are now (their words are not kept)">
+              {isTemplate ? "Update layout" : "Keep as a template"}
+            </button>
+            {#if isTemplate}<button class="pill" onclick={() => keepTemplate(false)} disabled={saving != null}>Not a template</button>{/if}
+          </div>
+        </section>
+      {/if}
     </aside>
   </div>
   <div class="hints faint">
@@ -503,6 +564,9 @@
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 6px;
+  }
+  .pills.two {
+    grid-template-columns: 1fr 1fr;
   }
   .pills.five {
     grid-template-columns: 2fr 2fr 1fr 1fr 1fr;

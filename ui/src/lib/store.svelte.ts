@@ -13,7 +13,7 @@ import {
   type TagCount,
 } from "./api";
 
-export type View = "all" | "recent" | "fav" | "pinned" | "untagged" | "unfiled" | "local" | "trash";
+export type View = "all" | "recent" | "fav" | "pinned" | "templates" | "untagged" | "unfiled" | "local" | "trash";
 
 /** Sidebar views. "tidy" ones sit under "Tidy up", next to Duplicates. */
 export const VIEWS: { id: View; label: string; filter: string; group: "main" | "tidy" | "trash" }[] = [
@@ -21,6 +21,7 @@ export const VIEWS: { id: View; label: string; filter: string; group: "main" | "
   { id: "recent", label: "Recently used", filter: "is:recent", group: "main" },
   { id: "fav", label: "Favorites", filter: "is:fav", group: "main" },
   { id: "pinned", label: "Pinned", filter: "is:pinned", group: "main" },
+  { id: "templates", label: "Templates", filter: "is:template", group: "main" },
   { id: "untagged", label: "No tags", filter: "is:untagged", group: "tidy" },
   { id: "unfiled", label: "No folder", filter: "folder:none", group: "tidy" },
   { id: "local", label: "Not on Discord", filter: "is:nodiscord", group: "tidy" },
@@ -63,6 +64,8 @@ class AppStore {
   /** Grid: square tiles, or rows that keep each meme's shape. */
   layout = $state<"grid" | "rows">((localStorage.getItem("layout") as "grid" | "rows") ?? "grid");
   showSettings = $state(false);
+  /** "Start from a template" is open. */
+  showTemplates = $state(false);
   showShortcuts = $state(false);
   /** Discord's upload limit for "Copy for Discord", in MB (10 without Nitro). */
   discordMb = $state(10);

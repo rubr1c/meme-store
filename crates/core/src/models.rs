@@ -58,6 +58,8 @@ pub struct ItemSummary {
     pub size: i64,
     /// Pinned to the top of the quick picker.
     pub pinned: bool,
+    /// A blank meme to start from in the meme maker.
+    pub template: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -115,6 +117,8 @@ pub struct ItemDetail {
     pub upload_error: Option<String>,
     pub created_at: i64,
     pub added_at: i64,
+    /// A template's text boxes, as the meme maker wrote them (JSON).
+    pub template_layout: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -174,6 +178,9 @@ pub struct LibraryStats {
     /// Memes pinned to the top of the quick picker.
     #[serde(default)]
     pub pinned: i64,
+    /// Blank memes kept as templates.
+    #[serde(default)]
+    pub templates: i64,
     pub favorites: i64,
     pub untagged: i64,
     pub unfiled: i64,

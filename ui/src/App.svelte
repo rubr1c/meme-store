@@ -25,6 +25,7 @@
   import VideoEditor from "./lib/VideoEditor.svelte";
   import MemeMaker from "./lib/MemeMaker.svelte";
   import PictureEditor from "./lib/PictureEditor.svelte";
+  import TemplatePick from "./lib/TemplatePick.svelte";
   import SettingsDialog from "./lib/SettingsDialog.svelte";
   import ShortcutsDialog from "./lib/ShortcutsDialog.svelte";
 
@@ -222,7 +223,7 @@
       return;
     }
     // Dialogs handle their own keys.
-    if (store.viewerId != null || store.editId != null || store.textId != null || store.pictureIds != null || store.picker || store.duplicatesOpen || store.tagIds || store.tagMode || store.showSettings || store.showShortcuts) return;
+    if (store.viewerId != null || store.editId != null || store.textId != null || store.pictureIds != null || store.showTemplates || store.picker || store.duplicatesOpen || store.tagIds || store.tagMode || store.showSettings || store.showShortcuts) return;
     if (e.key === "?" || (e.key === "/" && e.shiftKey)) {
       e.preventDefault();
       store.showShortcuts = true;
@@ -360,6 +361,9 @@
 {/if}
 {#if store.pictureIds}
   {#key store.pictureIds}<PictureEditor ids={store.pictureIds} />{/key}
+{/if}
+{#if store.showTemplates}
+  <TemplatePick />
 {/if}
 {#if store.tagMode}
   <TagMode />

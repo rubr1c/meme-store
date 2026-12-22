@@ -160,6 +160,7 @@
     { label: "Import a folder…", icon: "folder-plus", action: () => onImport(true) },
     { label: "From a link…", icon: "link", hint: "or Ctrl+V", action: () => onLink() },
     { label: "Text meme…", icon: "text", action: () => onNewText() },
+    { label: "From a template…", icon: "layout", action: () => (store.showTemplates = true) },
   ];
   function toggleMenu() {
     // The click that closed the menu must not open it again.

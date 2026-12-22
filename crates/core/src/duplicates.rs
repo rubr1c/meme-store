@@ -217,6 +217,8 @@ impl Library {
                     "UPDATE items SET
                        favorite = MAX(favorite, (SELECT favorite FROM items WHERE id = ?2)),
                        pinned_at = COALESCE(pinned_at, (SELECT pinned_at FROM items WHERE id = ?2)),
+                       template_at = COALESCE(template_at, (SELECT template_at FROM items WHERE id = ?2)),
+                       template_layout = COALESCE(template_layout, (SELECT template_layout FROM items WHERE id = ?2)),
                        title = CASE WHEN title = '' THEN (SELECT title FROM items WHERE id = ?2) ELSE title END,
                        note = CASE WHEN note = '' THEN (SELECT note FROM items WHERE id = ?2) ELSE note END,
                        created_at = MIN(created_at, (SELECT created_at FROM items WHERE id = ?2)),

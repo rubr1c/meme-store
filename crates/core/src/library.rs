@@ -62,7 +62,8 @@ const READERS: usize = 2;
 
 const SUMMARY_COLS: &str = "i.id, i.kind, i.hash, i.ext, i.width, i.height, i.duration_ms, i.title, i.source_name,
     i.favorite, i.has_thumb, substr(i.text_body, 1, 280),
-    EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = i.id), i.size, i.pinned_at IS NOT NULL";
+    EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = i.id), i.size, i.pinned_at IS NOT NULL,
+    i.template_at IS NOT NULL";
 
 impl Library {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
@@ -400,15 +401,16 @@ impl Library {
             on_discord: r.get(12)?,
             size: r.get(13)?,
             pinned: r.get(14)?,
+            template: r.get(15)?,
         })
     }
 
     pub fn get_item(&self, id: i64) -> Result<ItemDetail> {
         let conn = self.read();
-        let (summary, hash, size, note, text_body, created_at, added_at) = conn
+        let (summary, hash, size, note, text_body, created_at, added_at, template_layout) = conn
             .query_row(
                 &format!(
-                    "SELECT {SUMMARY_COLS}, i.note, i.text_body, i.created_at, i.added_at
+                    "SELECT {SUMMARY_COLS}, i.note, i.text_body, i.created_at, i.added_at, i.template_layout
                      FROM items i WHERE i.id = ?1"
                 ),
                 [id],
@@ -417,11 +419,12 @@ impl Library {
                         self.summary_from_row(r)?,
                         r.get::<_, Option<String>>(2)?,
                         r.get::<_, i64>(13)?, // i.size, a summary column
-                        // After the summary's 15 columns:
-                        r.get::<_, String>(15)?,
+                        // After the summary's 16 columns:
                         r.get::<_, String>(16)?,
-                        r.get::<_, i64>(17)?,
+                        r.get::<_, String>(17)?,
                         r.get::<_, i64>(18)?,
+                        r.get::<_, i64>(19)?,
+                        r.get::<_, Option<String>>(20)?,
                     ))
                 },
             )
@@ -485,6 +488,7 @@ impl Library {
             upload_error,
             created_at,
             added_at,
+            template_layout,
         })
     }
 
@@ -514,7 +518,8 @@ impl Library {
                     (SELECT COUNT(*) FROM items WHERE deleted_at IS NOT NULL),
                     COALESCE(SUM(kind != 'text' AND NOT EXISTS (SELECT 1 FROM discord_refs d WHERE d.item_id = items.id)), 0),
                     COALESCE(SUM(kind = 'audio'), 0),
-                    COALESCE(SUM(pinned_at IS NOT NULL), 0)
+                    COALESCE(SUM(pinned_at IS NOT NULL), 0),
+                    COALESCE(SUM(template_at IS NOT NULL), 0)
              FROM items WHERE deleted_at IS NULL",
             [],
             |r| {
@@ -531,6 +536,7 @@ impl Library {
                     not_on_discord: r.get(11)?,
                     sounds: r.get(12)?,
                     pinned: r.get(13)?,
+                    templates: r.get(14)?,
                     bytes: r.get(9)?,
                     trashed: r.get(10)?,
                 })
@@ -599,6 +605,21 @@ impl Library {
             }
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Make a meme a template for the meme maker (or stop it being one). `layout` is where its
+    /// texts go, as the meme maker wrote it; None keeps the layout it has.
+    pub fn set_template(&self, id: i64, on: bool, layout: Option<&str>) -> Result<()> {
+        let conn = self.conn();
+        if on {
+            conn.execute(
+                "UPDATE items SET template_at = COALESCE(template_at, ?2), template_layout = COALESCE(?3, template_layout) WHERE id = ?1",
+                params![id, now_ms(), layout],
+            )?;
+        } else {
+            conn.execute("UPDATE items SET template_at = NULL, template_layout = NULL WHERE id = ?1", [id])?;
+        }
         Ok(())
     }
 
@@ -1311,6 +1332,34 @@ mod tests {
         // A "video" found to hold only sound becomes one.
         lib.set_kind(pic, Kind::Audio).unwrap();
         assert_eq!(q(&lib, "type:sound"), vec![boom.item_id, pic, bruh]);
+    }
+
+    #[test]
+    fn templates_keep_their_layout() {
+        let (_d, lib) = lib();
+        let a = lib.add_text("a", "one", None, &[]).unwrap();
+        let b = lib.add_text("b", "two", None, &[]).unwrap();
+        let q = |lib: &Library, s: &str| -> Vec<i64> {
+            lib.search(&SearchRequest { query: s.into(), ..Default::default() }).unwrap().items.into_iter().map(|i| i.id).collect()
+        };
+        assert!(q(&lib, "is:template").is_empty());
+        lib.set_template(a, true, Some("{\"texts\":[]}")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        lib.set_template(b, true, None).unwrap();
+        assert_eq!(q(&lib, "is:template"), vec![b, a], "the newest template first");
+        assert_eq!(q(&lib, "-is:template"), Vec::<i64>::new());
+        assert_eq!(lib.stats().unwrap().templates, 2);
+        let item = lib.get_item(a).unwrap();
+        assert!(item.summary.template);
+        assert_eq!(item.template_layout.as_deref(), Some("{\"texts\":[]}"));
+        // Keeping it a template without a new layout leaves the layout and its place alone.
+        lib.set_template(a, true, None).unwrap();
+        assert_eq!(lib.get_item(a).unwrap().template_layout.as_deref(), Some("{\"texts\":[]}"));
+        assert_eq!(q(&lib, "is:template"), vec![b, a]);
+        lib.set_template(a, false, None).unwrap();
+        let item = lib.get_item(a).unwrap();
+        assert!(!item.summary.template && item.template_layout.is_none());
+        assert_eq!(q(&lib, "is:template"), vec![b]);
     }
 
     #[test]

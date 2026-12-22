@@ -1,6 +1,6 @@
 //! Query language: free words/"phrases" are matched against title, filename, note, text,
 //! tags and OCR text. Filters: `tag:x`, `folder:x` (incl. subfolders, `folder:none` = unfiled),
-//! `type:image|gif|video|text|audio`, `is:fav|pinned|untagged|local|synced|nodiscord|recent`, `has:ocr|text`.
+//! `type:image|gif|video|text|audio`, `is:fav|pinned|template|untagged|local|synced|nodiscord|recent`, `has:ocr|text`.
 //! `is:recent` lists memes copied lately, most recent first.
 //! Prefix any filter or word with `-` to exclude it.
 
@@ -131,6 +131,7 @@ pub fn build_terms(terms: &[Term], req: &SearchRequest) -> Built {
     let mut join_fts = false;
     let mut by_use = false;
     let mut by_pin = false;
+    let mut by_template = false;
     let mut in_trash = false;
 
     if let Some(fid) = req.folder_id {
@@ -213,8 +214,12 @@ pub fn build_terms(terms: &[Term], req: &SearchRequest) -> Built {
                         if matches!(v.as_str(), "pinned" | "pin") && !*negate {
                             by_pin = true;
                         }
+                        if matches!(v.as_str(), "template" | "templates") && !*negate {
+                            by_template = true;
+                        }
                         let cond = match v.as_str() {
                             "pinned" | "pin" => "i.pinned_at IS NOT NULL",
+                            "template" | "templates" => "i.template_at IS NOT NULL",
                             "recent" | "used" => "i.last_used_at IS NOT NULL",
                             "fav" | "favorite" | "favourite" | "starred" => "i.favorite = 1",
                             "untagged" => "NOT EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id = i.id)",
@@ -250,6 +255,8 @@ pub fn build_terms(terms: &[Term], req: &SearchRequest) -> Built {
         Sort::Auto if in_trash => "i.deleted_at DESC, i.id DESC".to_string(),
         // Pins keep the order they were made in.
         Sort::Auto if by_pin => "i.pinned_at ASC, i.id ASC".to_string(),
+        // The template made last comes first.
+        Sort::Auto if by_template => "i.template_at DESC, i.id DESC".to_string(),
         Sort::Auto if by_use => "i.last_used_at DESC, i.id DESC".to_string(),
         Sort::Auto if join_fts => "items_fts.rank, i.added_at DESC".to_string(),
         Sort::Auto | Sort::Newest => "i.added_at DESC, i.id DESC".to_string(),
