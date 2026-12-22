@@ -112,6 +112,16 @@
     }
   }
 
+  store.resumePlace();
+  // An open editor holds unsaved work: tell the app, so the window isn't freed while hidden.
+  $effect(() => {
+    api.mainBusy(store.editId != null || store.textId != null || store.pictureIds != null || store.tagMode).catch(() => {});
+  });
+  $effect(() => {
+    void [store.view, store.folderId, store.kind, store.sort, store.query];
+    store.keepPlace();
+  });
+
   onMount(() => {
     store.refreshAll();
     api.discordCopyLimit().then((mb) => (store.discordMb = mb), () => {});

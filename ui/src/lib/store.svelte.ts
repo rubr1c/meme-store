@@ -336,6 +336,26 @@ class AppStore {
     this.detailVersion++;
   }
 
+  /** What is being looked at, kept so a window that was freed in the tray comes back on it. */
+  keepPlace() {
+    localStorage.setItem("place", JSON.stringify({ view: this.view, folderId: this.folderId, kind: this.kind, sort: this.sort, query: this.query }));
+  }
+  /** The window was made again after it was freed in the tray: go back to where it was. */
+  resumePlace() {
+    if (!(window as { __MEME_RESUME__?: boolean }).__MEME_RESUME__) return;
+    try {
+      const p = JSON.parse(localStorage.getItem("place") ?? "null");
+      if (!p) return;
+      if (VIEWS.some((v) => v.id === p.view)) this.view = p.view;
+      if (typeof p.folderId === "number") this.folderId = p.folderId;
+      if (KINDS.some((k) => k.id === p.kind)) this.kind = p.kind;
+      if (typeof p.sort === "string") this.sort = p.sort;
+      if (typeof p.query === "string") this.query = p.query;
+    } catch {
+      // start on All memes
+    }
+  }
+
   // -------------------------------------------------------------- navigation
 
   /** The view, folder or type being looked at, or "" for everything. */

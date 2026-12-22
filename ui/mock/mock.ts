@@ -526,6 +526,13 @@ mockIPC(
         return discordMb;
       case "set_discord_copy_limit":
         return (discordMb = Math.min(500, Math.max(1, args.mb)));
+      case "autostart_get":
+        return localStorage.getItem("mockAutostart") === "1";
+      case "autostart_set":
+        localStorage.setItem("mockAutostart", args.on ? "1" : "0");
+        return args.on;
+      case "main_busy":
+        return null;
       case "app_version":
         return "0.1.13 (mock)";
       case "watch_list":

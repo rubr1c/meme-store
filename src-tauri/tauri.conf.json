@@ -10,17 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "Meme Store",
-        "width": 1440,
-        "height": 920,
-        "minWidth": 960,
-        "minHeight": 600,
-        "dragDropEnabled": true
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost data: blob: https://*.klipy.com https://*.tenor.com https://*.giphy.com https://*.discordapp.net https://*.discordapp.com; media-src 'self' asset: http://asset.localhost blob: https://*.klipy.com https://*.tenor.com https://*.giphy.com https://*.discordapp.net https://*.discordapp.com; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1420",
       "assetProtocol": {

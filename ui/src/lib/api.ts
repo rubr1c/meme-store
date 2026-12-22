@@ -298,6 +298,11 @@ export const api = {
   watchAdd: (path: string, folderId: number | null) => invoke<WatchFolder[]>("watch_add", { path, folderId }),
   watchRemove: (path: string) => invoke<WatchFolder[]>("watch_remove", { path }),
   appVersion: () => invoke<string>("app_version"),
+  /** Start with Windows (hidden in the tray). */
+  autostartGet: () => invoke<boolean>("autostart_get"),
+  autostartSet: (on: boolean) => invoke<boolean>("autostart_set", { on }),
+  /** Something unsaved is open: the hidden window must not be freed. */
+  mainBusy: (busy: boolean) => invoke<void>("main_busy", { busy }),
   openLibraryFolder: () => invoke<void>("open_library_folder"),
   openItem: (id: number) => invoke<void>("open_item", { id }),
 };

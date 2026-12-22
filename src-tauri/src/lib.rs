@@ -1,7 +1,9 @@
+mod autostart;
 mod clipboard;
 mod commands;
 mod discord;
 mod import;
+mod mainwin;
 mod gifs;
 mod picker;
 mod tray;
@@ -19,6 +21,13 @@ use tokio::sync::Notify;
 /// Memes stay in the trash this long before they are deleted for good.
 const TRASH_DAYS: i64 = 30;
 
+/// For trying a build next to the installed app: `MEME_STORE_TEST=<folder>` uses that folder as
+/// the library (a copy), runs beside the installed Meme Store instead of handing over to it,
+/// and leaves Discord and the yt-dlp update alone.
+pub(crate) fn test_root() -> Option<std::path::PathBuf> {
+    std::env::var_os("MEME_STORE_TEST").filter(|v| !v.is_empty()).map(std::path::PathBuf::from)
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -26,17 +35,21 @@ pub fn run() {
         )
         .init();
 
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    if test_root().is_none() {
         // One Meme Store at a time: starting it again (e.g. from the pinned taskbar icon while it
         // sits in the tray) shows the running one. `--quit` asks the running one to exit (used
         // by the updater).
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if args.iter().any(|a| a == "--quit") {
+                mainwin::remember(app);
                 app.exit(0);
-            } else {
-                tray::show_main(app);
+            } else if !args.iter().any(|a| a == autostart::HIDDEN) {
+                mainwin::show(app);
             }
-        }))
+        }));
+    }
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         // Closing the main window hides it to the tray; Quit is in the tray menu.
@@ -44,7 +57,7 @@ pub fn run() {
             if w.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = e {
                     api.prevent_close();
-                    let _ = w.hide();
+                    mainwin::hide(w.app_handle());
                 }
             }
         })
@@ -53,7 +66,10 @@ pub fn run() {
             if std::env::args().any(|a| a == "--quit") {
                 std::process::exit(0);
             }
-            let root = app.path().app_data_dir()?.join("library");
+            let root = match test_root() {
+                Some(dir) => dir,
+                None => app.path().app_data_dir()?.join("library"),
+            };
             let lib = Arc::new(Library::open(&root)?);
             app.asset_protocol_scope().allow_directory(&root, true)?;
 
@@ -88,7 +104,7 @@ pub fn run() {
             let f = fetcher.clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(20)).await;
-                loop {
+                while test_root().is_none() {
                     match meme_fetch::keep_ytdlp_current(&tools, ytdlp.as_deref()).await {
                         Ok(exe) => f.set_ytdlp(Some(exe)),
                         Err(e) => tracing::warn!("yt-dlp: {e}"),
@@ -110,7 +126,9 @@ pub fn run() {
             let cache_root = root.clone();
             std::thread::spawn(move || gifs::clean_cache(&cache_root));
             workers::spawn_all(app.handle().clone(), &state);
-            discord::start(app.handle().clone(), &state);
+            if test_root().is_none() {
+                discord::start(app.handle().clone(), &state);
+            }
             picker::setup(app.handle(), &state.lib);
             watch::start(app.handle().clone(), &state);
             // The trash keeps memes for 30 days.
@@ -133,6 +151,11 @@ pub fn run() {
                 tracing::error!("tray icon: {e:#}");
             }
             app.manage(state);
+            autostart::keep_current();
+            // Started by Windows at sign-in: stay in the tray until asked for.
+            if !std::env::args().any(|a| a == autostart::HIDDEN) {
+                mainwin::show(app.handle());
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -239,7 +262,17 @@ pub fn run() {
             watch::watch_list,
             watch::watch_add,
             watch::watch_remove,
+            autostart::autostart_get,
+            autostart::autostart_set,
+            mainwin::main_busy,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Meme Store");
+        .build(tauri::generate_context!())
+        .expect("error while running Meme Store")
+        .run(|_, e| {
+            // With the main window freed and the picker closed there may be no window left:
+            // the app goes on in the tray. Quit (which gives a code) still quits.
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = e {
+                api.prevent_exit();
+            }
+        });
 }

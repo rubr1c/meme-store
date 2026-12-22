@@ -80,6 +80,9 @@ fn keyring() -> keyring::Result<keyring::Entry> {
 }
 
 fn load_token() -> Option<String> {
+    if crate::test_root().is_some() {
+        return None;
+    }
     keyring().ok()?.get_password().ok().filter(|t| !t.trim().is_empty())
 }
 

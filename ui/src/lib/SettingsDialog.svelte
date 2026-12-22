@@ -13,6 +13,7 @@
   let recording = $state(false);
   let watches = $state<WatchFolder[]>([]);
   let version = $state("");
+  let autostart = $state(false);
   let root = $derived(store.info?.root ?? "");
 
   /** Library folders by full path, for "put new memes in". */
@@ -27,10 +28,20 @@
       autopaste = s.autopaste;
       watches = await api.watchList();
       version = await api.appVersion();
+      autostart = await api.autostartGet();
     } catch (e) {
       toast(String(e), "error");
     }
   });
+
+  async function setAutostart(on: boolean) {
+    try {
+      autostart = await api.autostartSet(on);
+    } catch (e) {
+      autostart = !on;
+      toast(String(e), "error");
+    }
+  }
 
   const shown = (h: string) => h.replace(/Super/g, "Win").replace(/\+/g, " + ");
 
@@ -103,6 +114,14 @@
         <label class="row">
           <span>Paste for me <span class="faint">(otherwise it only copies)</span></span>
           <input type="checkbox" checked={autopaste} onchange={(e) => setAutopaste(e.currentTarget.checked)} />
+        </label>
+      </section>
+
+      <section>
+        <div class="eyebrow">Windows</div>
+        <label class="row">
+          <span>Start with Windows <span class="faint">(in the tray, ready for the picker shortcut)</span></span>
+          <input type="checkbox" checked={autostart} onchange={(e) => setAutostart(e.currentTarget.checked)} />
         </label>
       </section>
 
