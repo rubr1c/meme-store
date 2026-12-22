@@ -199,7 +199,7 @@
     position: fixed;
     inset: 0;
     z-index: 85;
-    background: rgba(11, 12, 13, 0.97);
+    background: color-mix(in srgb, var(--bg) 97%, transparent);
     display: grid;
     grid-template-rows: auto 1fr;
     grid-template-columns: 1fr 340px;
@@ -272,7 +272,7 @@
     position: absolute;
     top: 50%;
     transform: translateY(-50%);
-    background: rgba(255, 255, 255, 0.06);
+    background: color-mix(in srgb, var(--text) 6%, transparent);
     border: none;
     border-radius: 50%;
     width: 44px;

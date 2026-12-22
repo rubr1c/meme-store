@@ -481,11 +481,11 @@
 
 <style>
   .editor {
-    --blue: #3d8bff;
+    --blue: var(--accent);
     position: fixed;
     inset: 0;
     z-index: 88;
-    background: #121212;
+    background: var(--bg);
     display: grid;
     grid-template-rows: auto minmax(0, 1fr) auto;
     user-select: none;
@@ -495,7 +495,7 @@
     align-items: center;
     gap: 8px;
     padding: 8px 14px;
-    border-bottom: 1px solid #222;
+    border-bottom: 1px solid var(--line);
   }
   .title {
     font-weight: 600;
@@ -599,6 +599,7 @@
     place-content: center;
     gap: 10px;
     background: rgba(0, 0, 0, 0.6);
+    color: #fff;
     text-align: center;
     z-index: 5;
   }
@@ -606,7 +607,7 @@
     width: 320px;
     height: 6px;
     border-radius: 3px;
-    background: #333;
+    background: var(--bg-3);
     overflow: hidden;
   }
   .meter div {
@@ -615,7 +616,7 @@
     transition: width 0.2s;
   }
   .panel {
-    border-left: 1px solid #222;
+    border-left: 1px solid var(--line);
     padding: 12px;
     overflow-y: auto;
     display: flex;
@@ -623,7 +624,7 @@
     gap: 10px;
   }
   section {
-    background: #1b1b1b;
+    background: var(--bg-1);
     border-radius: 8px;
     padding: 10px 12px 12px;
     display: flex;
@@ -634,14 +635,14 @@
     margin: 0;
     font-size: 12px;
     font-weight: 500;
-    color: #aaa;
+    color: var(--text-2);
   }
   textarea {
     resize: none;
     field-sizing: content;
     max-height: 140px;
-    background: #121212;
-    border-color: #333;
+    background: var(--bg);
+    border-color: var(--line-strong);
   }
   .row {
     display: grid;
@@ -666,7 +667,7 @@
     text-align: left;
   }
   .row.sticker.sel .name {
-    color: var(--blue);
+    color: var(--accent-text);
   }
   .add {
     align-self: flex-start;
@@ -687,8 +688,8 @@
     justify-content: center;
     padding: 6px 0;
     font-size: 12px;
-    background: #121212;
-    border: 1px solid #333;
+    background: var(--bg);
+    border: 1px solid var(--line-strong);
     border-radius: 6px;
   }
   .pill.classic {
@@ -699,9 +700,9 @@
     font-weight: 700;
   }
   .pill.on {
-    background: #f2f2f2;
-    color: #111;
-    border-color: #f2f2f2;
+    background: var(--text);
+    color: var(--bg);
+    border-color: var(--text);
   }
   .colors {
     display: flex;
@@ -712,7 +713,7 @@
     height: 24px;
     padding: 0;
     border-radius: 50%;
-    border: 1px solid #555;
+    border: 1px solid var(--line-strong);
   }
   .color.on {
     outline: 2px solid var(--blue);
@@ -723,7 +724,7 @@
     align-items: center;
     gap: 10px;
     font-size: 12px;
-    color: #aaa;
+    color: var(--text-2);
   }
   .slider input {
     flex: 1;

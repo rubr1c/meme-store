@@ -479,7 +479,7 @@
     z-index: 20;
     border-radius: 999px;
     padding: 6px 14px;
-    box-shadow: 0 8px 24px rgba(8, 9, 10, 0.5);
+    box-shadow: 0 8px 24px var(--shadow);
   }
   .pending :global(svg) {
     transform: rotate(-90deg);
@@ -508,7 +508,7 @@
     border-radius: 50%;
     display: grid;
     place-items: center;
-    background: rgba(17, 18, 20, 0.78);
+    background: color-mix(in srgb, var(--bg) 78%, transparent);
     color: var(--text);
     cursor: pointer;
     transition: background 0.12s var(--ease), transform 0.12s var(--ease);
@@ -541,7 +541,7 @@
     max-width: 100%;
     padding: 2px 7px;
     border-radius: 3px;
-    background: rgba(17, 18, 20, 0.82);
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
     color: var(--text);
     font-size: 11.5px;
     line-height: 1.3;
@@ -600,7 +600,7 @@
     letter-spacing: 0.03em;
     padding: 0 5px;
     border-radius: 3px;
-    background: rgba(17, 18, 20, 0.82);
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
     color: var(--text);
   }
   .badge.discord {
@@ -620,7 +620,7 @@
     display: grid;
     place-items: center;
     border-radius: 3px;
-    background: rgba(17, 18, 20, 0.82);
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
     color: var(--accent);
   }
   /* Round tick box, top-left: shows on hover, on every tile in select mode, and on ticked ones. */
@@ -632,8 +632,8 @@
     height: 22px;
     padding: 0;
     border-radius: 50%;
-    border: 1.5px solid rgba(232, 233, 230, 0.85);
-    background: rgba(17, 18, 20, 0.6);
+    border: 1.5px solid color-mix(in srgb, var(--text) 85%, transparent);
+    background: color-mix(in srgb, var(--bg) 60%, transparent);
     color: transparent;
     display: grid;
     place-items: center;
@@ -646,7 +646,7 @@
     opacity: 1;
   }
   .tick:hover:not(:disabled) {
-    background: rgba(17, 18, 20, 0.85);
+    background: color-mix(in srgb, var(--bg) 85%, transparent);
     border-color: var(--text);
     color: var(--text-2);
   }

@@ -415,7 +415,7 @@
   .drop {
     position: fixed;
     inset: 0;
-    background: rgba(17, 18, 20, 0.82);
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
     display: grid;
     place-items: center;
     z-index: 50;

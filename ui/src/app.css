@@ -25,8 +25,14 @@
   --ok: var(--accent);
   --warn: #d6b25e;
   --err: #e0705f;
-  --err-soft: rgba(224, 112, 95, 0.12);
+  --err-soft: color-mix(in srgb, var(--err) 12%, transparent);
   --discord: var(--text-2);
+
+  /* Behind dialogs, under floating things, scrollbars */
+  --scrim: rgba(8, 9, 10, 0.62);
+  --shadow: rgba(8, 9, 10, 0.6);
+  --thumb: #2c3035;
+  --thumb-hover: #3b4047;
 
   /* Shape and type */
   --radius: 6px;
@@ -163,13 +169,13 @@ button.primary:hover:not(:disabled) {
 
 button.danger {
   background: var(--err-soft);
-  border-color: rgba(224, 112, 95, 0.35);
+  border-color: color-mix(in srgb, var(--err) 35%, transparent);
   color: var(--err);
 }
 
 button.danger:hover:not(:disabled) {
-  background: rgba(224, 112, 95, 0.2);
-  border-color: rgba(224, 112, 95, 0.55);
+  background: color-mix(in srgb, var(--err) 20%, transparent);
+  border-color: color-mix(in srgb, var(--err) 55%, transparent);
 }
 
 button.ghost {
@@ -216,14 +222,14 @@ button.icon {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #2c3035;
+  background: var(--thumb);
   border-radius: 10px;
   border: 3px solid transparent;
   background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3b4047;
+  background: var(--thumb-hover);
   background-clip: content-box;
 }
 
@@ -257,7 +263,7 @@ kbd {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(8, 9, 10, 0.6);
+  background: var(--scrim);
   display: grid;
   place-items: start center;
   padding-top: 10vh;
@@ -272,7 +278,7 @@ kbd {
   background: var(--bg-1);
   border: 1px solid var(--line);
   border-radius: 10px;
-  box-shadow: 0 20px 60px rgba(8, 9, 10, 0.62);
+  box-shadow: 0 20px 60px var(--shadow);
   overflow: hidden;
 }
 .modal-head {

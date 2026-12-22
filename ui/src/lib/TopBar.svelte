@@ -289,7 +289,7 @@
     background: var(--bg-1);
     border: 1px solid var(--line-strong);
     border-radius: var(--radius);
-    box-shadow: 0 12px 32px rgba(8, 9, 10, 0.5);
+    box-shadow: 0 12px 32px var(--shadow);
     padding: 4px;
   }
   .sugg button {

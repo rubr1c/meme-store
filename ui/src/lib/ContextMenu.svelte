@@ -77,7 +77,7 @@
     border: 1px solid var(--line);
     border-radius: var(--radius);
     padding: 4px;
-    box-shadow: 0 12px 40px rgba(8, 9, 10, 0.6);
+    box-shadow: 0 12px 40px var(--shadow);
   }
   .item {
     width: 100%;

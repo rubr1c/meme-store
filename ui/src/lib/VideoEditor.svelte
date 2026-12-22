@@ -1173,11 +1173,11 @@
 
 <style>
   .editor {
-    --blue: #3d8bff;
+    --blue: var(--accent);
     position: fixed;
     inset: 0;
     z-index: 88;
-    background: #121212;
+    background: var(--bg);
     display: grid;
     grid-template-rows: auto 1fr auto auto auto;
     user-select: none;
@@ -1187,7 +1187,7 @@
     align-items: center;
     gap: 8px;
     padding: 8px 14px;
-    border-bottom: 1px solid #222;
+    border-bottom: 1px solid var(--line);
   }
   .title {
     font-weight: 600;
@@ -1352,6 +1352,7 @@
     top: 8px;
     font-size: 11px;
     background: rgba(0, 0, 0, 0.65);
+    color: #fff;
     padding: 1px 6px;
     border-radius: 4px;
     pointer-events: none;
@@ -1366,6 +1367,7 @@
     place-content: center;
     gap: 10px;
     background: rgba(0, 0, 0, 0.6);
+    color: #fff;
     text-align: center;
     z-index: 5;
   }
@@ -1373,7 +1375,7 @@
     width: 320px;
     height: 6px;
     border-radius: 3px;
-    background: #333;
+    background: var(--bg-3);
     overflow: hidden;
   }
   .meter div {
@@ -1382,7 +1384,7 @@
     transition: width 0.2s;
   }
   .panel {
-    border-left: 1px solid #222;
+    border-left: 1px solid var(--line);
     padding: 12px;
     overflow-y: auto;
     display: flex;
@@ -1390,7 +1392,7 @@
     gap: 10px;
   }
   section {
-    background: #1b1b1b;
+    background: var(--bg-1);
     border-radius: 8px;
     padding: 10px 12px 12px;
   }
@@ -1398,7 +1400,7 @@
     margin: 0 0 8px;
     font-size: 12px;
     font-weight: 500;
-    color: #aaa;
+    color: var(--text-2);
   }
   .pills {
     display: grid;
@@ -1409,19 +1411,19 @@
     justify-content: center;
     padding: 6px 0;
     font-size: 12px;
-    background: #121212;
-    border: 1px solid #333;
+    background: var(--bg);
+    border: 1px solid var(--line-strong);
     border-radius: 6px;
   }
   .pill.on {
-    background: #f2f2f2;
-    color: #111;
-    border-color: #f2f2f2;
+    background: var(--text);
+    color: var(--bg);
+    border-color: var(--text);
   }
   .note {
     margin-top: 8px;
     font-size: 12px;
-    color: #888;
+    color: var(--text-2);
     display: flex;
     gap: 8px;
     align-items: center;
@@ -1430,7 +1432,7 @@
     background: none;
     border: none;
     padding: 0;
-    color: var(--blue);
+    color: var(--accent-text);
     font-size: 12px;
     cursor: pointer;
   }
@@ -1447,7 +1449,7 @@
     width: 34px;
     height: 20px;
     border-radius: 10px;
-    background: #f2f2f2;
+    background: var(--text);
     position: relative;
   }
   .switch .knob::after {
@@ -1458,15 +1460,15 @@
     width: 14px;
     height: 14px;
     border-radius: 50%;
-    background: #121212;
+    background: var(--bg);
     transition: left 0.12s;
   }
   .switch.off .knob {
-    background: #444;
+    background: var(--bg-3);
   }
   .switch.off .knob::after {
     left: 3px;
-    background: #999;
+    background: var(--text-3);
   }
   .out .big {
     font-size: 20px;
@@ -1504,7 +1506,7 @@
     gap: 8px;
     margin-top: 10px;
     font-size: 12px;
-    color: #aaa;
+    color: var(--text-2);
   }
   .slide span {
     width: 68px;
@@ -1520,14 +1522,14 @@
     text-align: right;
     font-weight: 500;
     font-size: 11px;
-    color: #ddd;
+    color: var(--text);
   }
   .zoombar {
     position: absolute;
     top: 30px;
     height: 7px;
     border-radius: 4px;
-    background: linear-gradient(90deg, rgba(61, 139, 255, 0.25), var(--blue));
+    background: linear-gradient(90deg, color-mix(in srgb, var(--blue) 25%, transparent), var(--blue));
     cursor: default;
     z-index: 2;
   }
@@ -1551,13 +1553,13 @@
   }
   .clip.still {
     border-style: dashed;
-    border-color: #9ad1ff;
+    border-color: var(--blue);
   }
   .clip.still::before {
     content: "";
     position: absolute;
     inset: 0;
-    background: repeating-linear-gradient(135deg, rgba(120, 190, 255, 0.28) 0 6px, rgba(120, 190, 255, 0.1) 6px 12px);
+    background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--blue) 30%, transparent) 0 6px, color-mix(in srgb, var(--blue) 10%, transparent) 6px 12px);
     pointer-events: none;
   }
   .len :global(svg) {
@@ -1570,7 +1572,7 @@
     align-items: center;
     padding: 6px 14px;
     margin: 0 10px;
-    background: #1b1b1b;
+    background: var(--bg-1);
     border-radius: 8px;
   }
   .group {
@@ -1612,21 +1614,21 @@
   .ruler {
     position: relative;
     height: 26px;
-    border-bottom: 1px solid #2a2a2a;
+    border-bottom: 1px solid var(--line);
   }
   .major,
   .minor {
     position: absolute;
     bottom: 0;
     width: 1px;
-    background: #555;
+    background: var(--line-strong);
   }
   .minor {
     height: 4px;
   }
   .major {
     height: 8px;
-    background: #888;
+    background: var(--text-3);
   }
   .major i {
     position: absolute;
@@ -1634,7 +1636,7 @@
     left: 3px;
     font-style: normal;
     font-size: 10px;
-    color: #aaa;
+    color: var(--text-2);
     white-space: nowrap;
   }
   .track {
@@ -1646,9 +1648,9 @@
     position: absolute;
     top: 0;
     bottom: 0;
-    border: 2px solid #e8e8e8;
+    border: 2px solid var(--text);
     border-radius: 6px;
-    background-color: #333;
+    background-color: var(--bg-3);
     background-repeat: no-repeat;
     box-sizing: border-box;
     cursor: pointer;
@@ -1664,6 +1666,7 @@
     top: 3px;
     font-size: 10px;
     background: rgba(0, 0, 0, 0.6);
+    color: #fff;
     padding: 0 4px;
     border-radius: 3px;
     pointer-events: none;
@@ -1673,7 +1676,7 @@
     top: 0;
     bottom: 0;
     width: 12px;
-    background: #e8e8e8;
+    background: var(--text);
     cursor: ew-resize;
     display: grid;
     place-items: center;
@@ -1686,7 +1689,7 @@
     width: 2px;
     height: 16px;
     border-radius: 1px;
-    background: #333;
+    background: var(--bg-3);
   }
   .end.a {
     left: 0;
@@ -1704,7 +1707,7 @@
   }
   .now {
     font-size: 12px;
-    color: var(--blue);
+    color: var(--accent-text);
     min-width: 40px;
   }
   .speedlane {
@@ -1717,15 +1720,15 @@
     overflow: visible;
   }
   .speedlane line {
-    stroke: #262626;
+    stroke: var(--line);
     stroke-width: 1;
   }
   .speedlane line.one {
-    stroke: #4a4a4a;
+    stroke: var(--line-strong);
     stroke-dasharray: 4 4;
   }
   .speedlane .fill {
-    fill: rgba(61, 139, 255, 0.12);
+    fill: color-mix(in srgb, var(--blue) 12%, transparent);
   }
   .speedlane .line {
     fill: none;
@@ -1748,7 +1751,7 @@
     font-style: normal;
     font-size: 9px;
     line-height: 12px;
-    color: #777;
+    color: var(--text-3);
     white-space: nowrap;
   }
   .point {
@@ -1785,6 +1788,7 @@
     transform: translateX(-50%);
     font-size: 10px;
     background: rgba(0, 0, 0, 0.8);
+    color: #fff;
     padding: 1px 5px;
     border-radius: 4px;
     pointer-events: none;
@@ -1803,7 +1807,7 @@
     top: 26px;
     bottom: 0;
     width: 1px;
-    background: rgba(255, 255, 255, 0.3);
+    background: color-mix(in srgb, var(--text) 30%, transparent);
     pointer-events: none;
   }
   .playhead {
@@ -1812,7 +1816,7 @@
     bottom: 0;
     width: 2px;
     margin-left: -1px;
-    background: #fff;
+    background: var(--text);
     pointer-events: none;
     z-index: 3;
   }
@@ -1822,7 +1826,7 @@
     left: -6px;
     width: 14px;
     height: 14px;
-    background: #fff;
+    background: var(--text);
     border-radius: 3px 3px 50% 50%;
   }
   .hints {

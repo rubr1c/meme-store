@@ -4,6 +4,9 @@
   import Icon from "./Icon.svelte";
   import { store, toast } from "./store.svelte";
   import { api, type WatchFolder } from "./api";
+  import { THEMES, savedTheme, setTheme } from "./themes";
+
+  let theme = $state(savedTheme());
 
   let hotkey = $state("");
   let autopaste = $state(true);
@@ -105,6 +108,18 @@
 
       <section>
         <div class="eyebrow">Look</div>
+        <div class="themes" role="radiogroup" aria-label="Theme">
+          {#each THEMES as t (t.id)}
+            <button class="theme" class:on={theme === t.id} role="radio" aria-checked={theme === t.id} onclick={() => (setTheme(t.id), (theme = t.id))} title={t.name}>
+              <span class="swatch" style:background={t.surface[0]} style:border-color={t.surface[5]}>
+                <i style:background={t.surface[1]}></i>
+                <b style:background={t.text[0]}></b>
+                <em style:background={t.accent[0]}></em>
+              </span>
+              <span class="tname">{t.name}</span>
+            </button>
+          {/each}
+        </div>
         <div class="row">
           <span>Layout</span>
           <div class="seg">
@@ -214,6 +229,67 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .themes {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .theme {
+    display: grid;
+    gap: 5px;
+    padding: 5px 5px 6px;
+    background: none;
+    border-color: transparent;
+    justify-items: stretch;
+  }
+  .theme:hover {
+    background: var(--bg-2);
+  }
+  .theme.on {
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+  }
+  .swatch {
+    position: relative;
+    display: block;
+    height: 44px;
+    border-radius: var(--radius-sm);
+    border: 1px solid;
+    overflow: hidden;
+  }
+  .swatch i {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 30%;
+  }
+  .swatch b {
+    position: absolute;
+    left: 40%;
+    top: 12px;
+    width: 34%;
+    height: 4px;
+    border-radius: 2px;
+    opacity: 0.85;
+  }
+  .swatch em {
+    position: absolute;
+    left: 40%;
+    bottom: 10px;
+    width: 22%;
+    height: 9px;
+    border-radius: 3px;
+  }
+  .tname {
+    font-size: 11.5px;
+    text-align: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .theme.on .tname {
+    color: var(--accent-text);
   }
   button.rec {
     border-color: var(--accent-line);

@@ -669,7 +669,7 @@
     padding: 0;
     border: none;
     border-radius: var(--radius-sm);
-    background: rgba(0, 0, 0, 0.7);
+    background: color-mix(in srgb, var(--bg) 80%, transparent);
     color: var(--text);
     cursor: pointer;
     opacity: 0;
@@ -718,7 +718,7 @@
     line-height: 1.25;
     text-align: left;
     color: var(--text);
-    background: linear-gradient(rgba(0, 0, 0, 0.8), transparent);
+    background: linear-gradient(color-mix(in srgb, var(--bg) 85%, transparent), transparent);
     display: -webkit-box;
     -webkit-line-clamp: 2;
     line-clamp: 2;
@@ -750,7 +750,7 @@
     gap: 3px;
     padding: 1px 5px;
     border-radius: var(--radius-sm);
-    background: rgba(0, 0, 0, 0.7);
+    background: color-mix(in srgb, var(--bg) 80%, transparent);
     color: var(--text);
     font-size: 10px;
   }

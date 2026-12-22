@@ -81,7 +81,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(8, 9, 10, 0.62);
+    background: var(--scrim);
     display: grid;
     place-items: center;
     z-index: 120;

@@ -174,7 +174,7 @@
     border-radius: var(--radius);
     padding: 4px;
     margin-top: 4px;
-    box-shadow: 0 10px 30px rgba(8, 9, 10, 0.6);
+    box-shadow: 0 10px 30px var(--shadow);
   }
   .sugg button {
     width: 100%;

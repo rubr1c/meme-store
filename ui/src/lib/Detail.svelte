@@ -410,7 +410,7 @@
     letter-spacing: 0.04em;
     padding: 2px 6px;
     border-radius: 3px;
-    background: rgba(17, 18, 20, 0.82);
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
     color: var(--text-2);
     pointer-events: none;
   }

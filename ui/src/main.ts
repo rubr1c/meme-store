@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./app.css";
 import App from "./App.svelte";
 import Picker from "./Picker.svelte";
+import { startTheme } from "./lib/themes";
 
 /** The quick-picker window loads the same page; `?picker` shows it in the browser mock. */
 function isPicker() {
@@ -13,6 +14,8 @@ function isPicker() {
     return false;
   }
 }
+
+startTheme();
 
 const app = mount(isPicker() ? Picker : App, { target: document.getElementById("app")! });
 

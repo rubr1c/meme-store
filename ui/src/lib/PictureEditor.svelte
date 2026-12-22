@@ -589,7 +589,7 @@
 
 <style>
   .editor {
-    --blue: #3d8bff;
+    --blue: var(--accent);
     position: fixed;
     inset: 0;
     z-index: 88;

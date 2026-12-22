@@ -235,7 +235,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(8, 9, 10, 0.6);
+    background: var(--scrim);
     display: grid;
     place-items: start center;
     padding-top: 12vh;
@@ -249,7 +249,7 @@
     background: var(--bg-1);
     border: 1px solid var(--line);
     border-radius: 10px;
-    box-shadow: 0 20px 60px rgba(8, 9, 10, 0.62);
+    box-shadow: 0 20px 60px var(--shadow);
     overflow: hidden;
   }
   .head {

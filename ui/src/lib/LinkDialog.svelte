@@ -87,7 +87,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(8, 9, 10, 0.62);
+    background: var(--scrim);
     display: grid;
     place-items: center;
     z-index: 150;
@@ -98,7 +98,7 @@
     border: 1px solid var(--line);
     border-radius: 10px;
     padding: 18px;
-    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 16px 48px var(--shadow);
   }
   h3 {
     margin: 0 0 8px;

@@ -236,7 +236,7 @@
     background: var(--bg-2);
     border: 1px solid var(--line);
     border-radius: 8px;
-    box-shadow: 0 12px 40px rgba(8, 9, 10, 0.6);
+    box-shadow: 0 12px 40px var(--shadow);
   }
   .pop .seg button {
     flex: 1;

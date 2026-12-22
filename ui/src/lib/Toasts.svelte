@@ -41,7 +41,7 @@
     border-left-width: 3px;
     padding: 8px 14px 8px 12px;
     border-radius: var(--radius);
-    box-shadow: 0 10px 30px rgba(8, 9, 10, 0.6);
+    box-shadow: 0 10px 30px var(--shadow);
     max-width: 620px;
     pointer-events: auto;
     animation: pop 0.15s ease-out;

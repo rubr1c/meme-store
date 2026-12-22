@@ -154,7 +154,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(8, 9, 10, 0.62);
+    background: var(--scrim);
     display: grid;
     place-items: center;
     z-index: 120;
@@ -227,7 +227,7 @@
     gap: 3px;
     padding: 1px 6px;
     border-radius: var(--radius-sm);
-    background: rgba(0, 0, 0, 0.7);
+    background: color-mix(in srgb, var(--bg) 80%, transparent);
     font-size: 11px;
   }
   .facts {
