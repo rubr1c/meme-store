@@ -63,8 +63,6 @@ class AppStore {
   like = $state<{ id: number; name: string } | null>(null);
   /** What is listed was found by look (asked for, or because no words matched). */
   byLook = $state(false);
-  /** Shuffle for "Random": kept while scrolling, so pages neither repeat nor skip memes. */
-  seed = $state(Math.floor(Math.random() * 2 ** 31));
   /** The grid is scrolled away from the top (background changes then wait behind a button). */
   scrolled = $state(false);
   /** Memes added in the background while you were looking further down. */
@@ -220,18 +218,19 @@ class AppStore {
     }
   }
 
+  /** What is shown has an order of its own (a search's best match, Recently used, Pinned,
+   *  Templates, Trash, More like this); everything else starts with the most used memes. */
+  get ownOrder(): boolean {
+    const q = this.effectiveQuery;
+    return this.like != null || /(^|\s)is:(trash|pinned|template|recent)\b/i.test(q) || q.split(/\s+/).some((w) => w && !w.startsWith("-") && !/^[a-z]+:/i.test(w));
+  }
+
   #request() {
-    return { query: this.effectiveQuery, folder_id: this.folderId, sort: this.sort, seed: this.seed, look: this.look && this.visionReady, like: this.like?.id ?? null };
+    return { query: this.effectiveQuery, folder_id: this.folderId, sort: this.sort === "auto" && !this.ownOrder ? "most_used" : this.sort, look: this.look && this.visionReady, like: this.like?.id ?? null };
   }
   /** What the grid is showing (view, folder, search, sort), for things that go through it. */
   currentRequest() {
     return this.#request();
-  }
-
-  /** "Random" again: a new shuffle. */
-  reshuffle() {
-    this.seed = Math.floor(Math.random() * 2 ** 31);
-    this.search();
   }
 
   /**
@@ -362,7 +361,9 @@ class AppStore {
       if (VIEWS.some((v) => v.id === p.view)) this.view = p.view;
       if (typeof p.folderId === "number") this.folderId = p.folderId;
       if (KINDS.some((k) => k.id === p.kind)) this.kind = p.kind;
-      if (typeof p.sort === "string") this.sort = p.sort;
+      // Sorts that are gone: "added" became the meme's own date, most used is the default.
+      const was: Record<string, Sort> = { newest: "posted_newest", oldest: "posted_oldest", random: "auto", most_used: "auto" };
+      if (typeof p.sort === "string") this.sort = was[p.sort] ?? p.sort;
       if (typeof p.query === "string") this.query = p.query;
     } catch {
       // start on All memes

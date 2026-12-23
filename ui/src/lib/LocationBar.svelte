@@ -23,15 +23,13 @@
   let hasWords = $derived(store.query.split(/\s+/).some((w) => w && !w.startsWith("-") && !/^[a-z]+:/i.test(w)));
 
   let sorts = $derived<{ id: Sort; label: string }[]>([
-    { id: "auto", label: store.query.trim() ? "Best match" : "Default order" },
-    { id: "newest", label: "Recently added" },
-    { id: "oldest", label: "Oldest added" },
-    { id: "posted_newest", label: "Newest original" },
-    { id: "posted_oldest", label: "Oldest original" },
+    // The first one is what a view starts with: the memes you use most (never used: newest),
+    // the best match while searching, and their own order in Recently used, Pinned and Trash.
+    { id: "auto", label: store.ownOrder ? (store.query.trim() ? "Best match" : "Default order") : "Most used" },
+    { id: "posted_newest", label: "Newest" },
+    { id: "posted_oldest", label: "Oldest" },
     { id: "title", label: "Name" },
     { id: "largest", label: "Largest" },
-    { id: "most_used", label: "Most used" },
-    { id: "random", label: "Random" },
   ]);
 
   let viewOpen = $state(false);
@@ -124,9 +122,6 @@
           <option value={x.id}>{x.label}</option>
         {/each}
       </select>
-      {#if store.sort === "random"}
-        <button class="ghost icon" title="Shuffle again" aria-label="Shuffle again" onclick={() => store.reshuffle()}><Icon name="refresh" size={14} /></button>
-      {/if}
       <div class="view" bind:this={viewEl}>
         <button class="ghost icon" class:on={viewOpen} title="Layout and size (Ctrl+scroll changes the size)" aria-label="Layout and size" aria-expanded={viewOpen} onclick={() => (viewOpen = !viewOpen)}><Icon name="sliders" size={15} /></button>
         {#if viewOpen}

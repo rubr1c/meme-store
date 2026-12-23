@@ -1,7 +1,7 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 
 export type Kind = "image" | "gif" | "video" | "text" | "audio";
-export type Sort = "auto" | "newest" | "oldest" | "posted_newest" | "posted_oldest" | "title" | "largest" | "random" | "most_used" | "frecent";
+export type Sort = "auto" | "newest" | "oldest" | "posted_newest" | "posted_oldest" | "title" | "largest" | "most_used" | "frecent";
 
 export interface ItemSummary {
   id: number;

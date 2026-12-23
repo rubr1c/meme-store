@@ -289,7 +289,8 @@ pub fn build_terms(terms: &[Term], req: &SearchRequest) -> Built {
         Sort::Title => "CASE WHEN i.title = '' THEN 1 ELSE 0 END, i.title COLLATE NOCASE, i.source_name COLLATE NOCASE".to_string(),
         Sort::Largest => "i.size DESC".to_string(),
         Sort::Random => format!("seeded_rank(i.id, {}), i.id", req.seed.unwrap_or_else(crate::now_ms)),
-        Sort::MostUsed => "i.use_count DESC, i.last_used_at DESC, i.added_at DESC".to_string(),
+        // Never used: the newest first, by the meme's own date.
+        Sort::MostUsed => "i.use_count DESC, i.last_used_at DESC, i.created_at DESC, i.id DESC".to_string(),
         // Uses count less the longer ago the last one was (half after about 3 days).
         Sort::Frecent => format!(
             "(i.use_count + 0.5) / (1.0 + ({} - COALESCE(i.last_used_at, 0)) / 259200000.0) DESC, i.added_at DESC",
