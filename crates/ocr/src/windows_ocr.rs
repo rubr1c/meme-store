@@ -6,6 +6,7 @@ use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine as WinOcrEngine;
 use windows::Storage::Streams::DataWriter;
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
 /// Windows' built-in OCR (Windows.Media.Ocr). Fast, no downloads; uses the English language pack.
@@ -14,6 +15,17 @@ pub struct WindowsOcr {
 }
 
 fn ensure_mta() {
+    // Multithreaded COM must stay up for as long as the app runs. Windows takes it down when
+    // the last thread that entered it ends, and the `windows` crate keeps the WinRT factories
+    // it got in statics: after that they point at freed memory and the next read crashes the
+    // app (the engine is looked for on a thread that ends at once). This keeps it alive
+    // without any thread having to stay in it.
+    static KEEP: std::sync::Once = std::sync::Once::new();
+    KEEP.call_once(|| unsafe {
+        if let Ok(cookie) = CoIncrementMTAUsage() {
+            std::mem::forget(cookie);
+        }
+    });
     // WinRT needs the thread in a COM apartment; an error just means it already is.
     unsafe {
         let _ = RoInitialize(RO_INIT_MULTITHREADED);

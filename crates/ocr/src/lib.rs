@@ -90,6 +90,25 @@ mod windows_tests {
         }
     }
 
+    /// The app looks for the engine on a thread that ends at once, and reads text on other
+    /// threads later. When that first thread was the only one in multithreaded COM, Windows
+    /// tore COM down behind it and the next read crashed the whole app (1.0.0 to 1.1.1).
+    #[test]
+    fn reads_after_the_thread_that_found_the_engine_is_gone() {
+        let engine = std::thread::spawn(super::default_engine).join().unwrap().expect("engine");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        for _ in 0..2 {
+            let engine = &engine;
+            std::thread::scope(|s| {
+                s.spawn(move || {
+                    let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(400, 200, image::Rgb([255, 255, 255])));
+                    engine.recognize(&img).expect("reads");
+                });
+            });
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    }
+
     fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         let mut v = Vec::new();
         for e in std::fs::read_dir(dir).unwrap().flatten() {
