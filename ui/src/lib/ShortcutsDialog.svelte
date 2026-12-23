@@ -67,9 +67,12 @@
     {
       title: "Picture editor",
       keys: [
+        ["Double-click", "A picture in the grid opens here; on the picture it adds a text there"],
+        ["T", "Add a text"],
         ["C", "Crop"],
         ["B / P", "Blur / pixelate: drag over what to hide"],
-        ["Del", "Remove the selected area"],
+        ["S", "Sticker: another picture on top"],
+        ["Del", "Remove the selected text, sticker or area"],
         ["Ctrl+Z / Ctrl+Y", "Undo / redo"],
         ["Ctrl+S", "Save as a new meme (the original stays)"],
         ["Ctrl+Shift+S", "Replace the original (it goes to the trash)"],

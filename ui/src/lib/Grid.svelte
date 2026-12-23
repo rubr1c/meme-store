@@ -218,7 +218,7 @@
             ...(store.view !== "trash" && store.canEdit(ids)
               ? [{ label: many ? "Stitch together…" : it.kind === "gif" ? "Edit GIF…" : it.kind === "video" ? "Edit video…" : "Edit picture…", icon: it.kind === "image" ? "crop" : "scissors", hint: "E", action: () => { actions.edit(ids); } }]
               : []),
-            ...(!many && !isSound && store.view !== "trash"
+            ...(!many && (it.kind === "gif" || it.kind === "video") && store.view !== "trash"
               ? [{ label: "Add text…", icon: "type", hint: "C", action: () => { store.textId = it.id; } }]
               : []),
           ]),
@@ -336,7 +336,10 @@
         style:width="{b.w}px"
         style:height="{b.h}px"
         onclick={(e) => onClick(e, it)}
-        ondblclick={() => (store.viewerId = it.id)}
+        ondblclick={() => {
+          // A picture opens ready to edit; everything else is watched or read first.
+          if (it.kind !== "image" || store.view === "trash" || !actions.edit([it.id])) store.viewerId = it.id;
+        }}
         oncontextmenu={(e) => onContext(e, it)}
         onpointerdown={(e) => startDrag(e, it.id)}
         onpointerenter={() => enter(it.id)}

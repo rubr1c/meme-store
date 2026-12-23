@@ -182,7 +182,7 @@
   function openMaker() {
     if (!item) return;
     video?.pause();
-    store.textId = item.id;
+    actions.addWords(item);
   }
 
   function copyPicture() {

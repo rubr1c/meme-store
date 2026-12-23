@@ -281,7 +281,7 @@
       const it = store.items[store.indexOf(ids[0])];
       if (!it || it.kind === "text" || it.kind === "audio") return;
       e.preventDefault();
-      store.textId = it.id;
+      actions.addWords(it);
     } else if (e.key === "T" && e.shiftKey && !ctrl && store.items.length && store.view !== "trash") {
       e.preventDefault();
       store.tagMode = true;

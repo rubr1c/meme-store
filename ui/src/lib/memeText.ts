@@ -133,12 +133,11 @@ export function laySticker(s: Sticker, w: number, h: number) {
   return { left: s.x * w - width / 2, top: s.y * h - height / 2, width, height };
 }
 
-export function draw(canvas: HTMLCanvasElement, w: number, h: number, bar: Bar, texts: MemeText[], scale = 1, stickers: Sticker[] = []) {
+/** Draw the bar, the stickers and the words onto a picture that is already there: the bar
+ *  takes the top, the picture of `w` x `h` lies under it. The context's scale is kept. */
+export function drawOn(c: CanvasRenderingContext2D, w: number, h: number, bar: Bar, texts: MemeText[], stickers: Sticker[] = []) {
   const b = layBar(bar, w, h);
-  canvas.width = Math.max(1, Math.round(w * scale));
-  canvas.height = Math.max(1, Math.round((h + b.height) * scale));
-  const c = canvas.getContext("2d")!;
-  c.setTransform(scale, 0, 0, scale, 0, 0);
+  c.save();
   c.textAlign = "center";
   c.textBaseline = "middle";
   if (b.height) {
@@ -164,6 +163,16 @@ export function draw(canvas: HTMLCanvasElement, w: number, h: number, bar: Bar, 
     c.drawImage(s.img, at.left, at.top, at.width, at.height);
   }
   for (const t of texts) drawText(c, t, w, h);
+  c.restore();
+}
+
+export function draw(canvas: HTMLCanvasElement, w: number, h: number, bar: Bar, texts: MemeText[], scale = 1, stickers: Sticker[] = []) {
+  const b = layBar(bar, w, h);
+  canvas.width = Math.max(1, Math.round(w * scale));
+  canvas.height = Math.max(1, Math.round((h + b.height) * scale));
+  const c = canvas.getContext("2d")!;
+  c.setTransform(scale, 0, 0, scale, 0, 0);
+  drawOn(c, w, h, bar, texts, stickers);
 }
 
 /** The size the meme gets: small ones grow so the words are sharp, giant ones shrink. */

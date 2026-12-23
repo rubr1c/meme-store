@@ -43,7 +43,8 @@
   const close = () => (store.showTemplates = false);
   function open(id: number) {
     close();
-    store.textId = id;
+    store.pictureText = true;
+    store.pictureIds = [id];
   }
   async function add(t: PopularTemplate) {
     if (busy) return;

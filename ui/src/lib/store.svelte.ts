@@ -85,6 +85,8 @@ class AppStore {
   editId = $state<number | null>(null);
   /** The pictures open in the picture editor: the first is the meme, the rest are stitched to it. */
   pictureIds = $state<number[] | null>(null);
+  /** Open the picture editor ready to type: top and bottom text (Add text, templates). */
+  pictureText = false;
   /** The meme that is getting text on it (MemeMaker.svelte). */
   textId = $state<number | null>(null);
   /** Memes whose tags are being edited in the tag dialog (T). */
@@ -580,6 +582,13 @@ export function confirm(title: string, message: string, opts: { confirmLabel?: s
 /** Shared action helpers used by the grid, context menu, detail panel and shortcuts. */
 export const actions = {
   /** Open the editor that fits: videos and GIFs, or pictures (several are stitched). */
+  /** Put text on a meme: pictures get the picture editor, GIFs and videos the meme maker. */
+  addWords(it: { id: number; kind: string }) {
+    if (it.kind === "image") {
+      store.pictureText = true;
+      store.pictureIds = [it.id];
+    } else store.textId = it.id;
+  },
   edit(ids: number[]): boolean {
     if (!store.canEdit(ids)) return false;
     const first = store.items[store.indexOf(ids[0])];

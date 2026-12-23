@@ -1,6 +1,8 @@
 // The picture editor's edit and how it is drawn. The preview and the saved picture come from
 // the same code (`render`), so they are the same picture.
 
+import { drawOn, layBar, type Bar, type MemeText, type Sticker } from "./memeText";
+
 export type Box = { x: number; y: number; w: number; h: number };
 /** One picture of the result: the meme itself, then the ones stitched to it. */
 export type Part = {
@@ -19,7 +21,15 @@ export type Part = {
   crop: Box;
 };
 /** An area made unreadable, 0..1 of its part's turned picture (so it stays put when cropping). */
-export type Blur = Box & { key: number; part: number; pixel: boolean };
+export type Blur = Box & {
+  key: number;
+  part: number;
+  pixel: boolean;
+  /** How strong, 0 (still nearly readable) to 1; 0.5 is the usual. */
+  amount: number;
+  /** An oval instead of a box (faces). */
+  round: boolean;
+};
 export type PictureEdit = {
   parts: Part[];
   /** Stitched side by side (else one under the other). */
@@ -27,6 +37,12 @@ export type PictureEdit = {
   blurs: Blur[];
   /** Deep-fry, 0 (off) to 1. */
   fry: number;
+  /** Words on the result (memeText.ts): places are parts of the stitched picture. */
+  texts: MemeText[];
+  /** A caption bar above the picture. */
+  bar: Bar;
+  /** Other pictures laid on top, under the words. */
+  stickers: Sticker[];
 };
 
 export const FULL: Box = { x: 0, y: 0, w: 1, h: 1 };
@@ -101,11 +117,14 @@ export function basePicture(p: Part, blurs: Blur[], scale: number): HTMLCanvasEl
     if (bw < 1 || bh < 1) continue;
     c.save();
     c.beginPath();
-    c.rect(x, y, bw, bh);
+    if (b.round) c.ellipse(x + bw / 2, y + bh / 2, bw / 2, bh / 2, 0, 0, 2 * Math.PI);
+    else c.rect(x, y, bw, bh);
     c.clip();
+    // A third of the usual strength at 0, three times at 1.
+    const much = Math.pow(3, 2 * Math.min(Math.max(b.amount ?? 0.5, 0), 1) - 1);
     if (b.pixel) {
       // About eight blocks along the shorter side, never finer than 1/40 of the picture.
-      const cell = Math.max(Math.min(bw, bh) / 8, Math.min(out.width, out.height) / 40, 2);
+      const cell = Math.max(Math.max(Math.min(bw, bh) / 8, Math.min(out.width, out.height) / 40) * much, 2);
       const small = canvasOf(Math.max(1, bw / cell), Math.max(1, bh / cell));
       const sc = small.getContext("2d")!;
       sc.imageSmoothingQuality = "medium";
@@ -113,7 +132,7 @@ export function basePicture(p: Part, blurs: Blur[], scale: number): HTMLCanvasEl
       c.imageSmoothingEnabled = false;
       c.drawImage(small, 0, 0, small.width, small.height, x, y, bw, bh);
     } else {
-      const r = Math.max(Math.min(out.width, out.height) / 45, Math.min(bw, bh) / 7, 3);
+      const r = Math.max(Math.max(Math.min(out.width, out.height) / 45, Math.min(bw, bh) / 7) * much, 1.5);
       c.filter = `blur(${r}px)`;
       // Drawn a little bigger than the area, so its edges are as blurred as its middle.
       c.drawImage(clear, x - 2 * r, y - 2 * r, bw + 4 * r, bh + 4 * r, x - 2 * r, y - 2 * r, bw + 4 * r, bh + 4 * r);
@@ -174,10 +193,24 @@ async function fry(src: HTMLCanvasElement, amount: number): Promise<HTMLCanvasEl
   return out;
 }
 
-/** The result at `scale` (1 = full size). */
+export const hasWords = (e: PictureEdit) => !!e.bar.text.trim() || e.texts.some((t) => t.text.trim());
+
+/** The result's size: the stitched picture, the bar above it, and how much a small picture
+ *  grows so its words are sharp (`k`). */
+export function total(e: PictureEdit) {
+  const l = layout(e);
+  const bar = layBar(e.bar, l.w, l.h).height;
+  let k = hasWords(e) && l.w < 600 ? Math.min(4, 600 / l.w) : 1;
+  k = Math.min(k, BIGGEST / Math.max(l.w, l.h + bar));
+  return { ...l, bar, k, outW: Math.max(1, Math.round(l.w * k)), outH: Math.max(1, Math.round((l.h + bar) * k)) };
+}
+
+/** The result at `scale` (1 = the stitched picture's own size; `total().k` when saving). */
 export async function render(e: PictureEdit, scale = 1): Promise<HTMLCanvasElement> {
   const l = layout(e);
-  const out = canvasOf(l.w * scale, l.h * scale);
+  const bar = layBar(e.bar, l.w, l.h).height;
+  const out = canvasOf(l.w * scale, (l.h + bar) * scale);
+  const top = Math.round(bar * scale);
   const c = out.getContext("2d")!;
   c.imageSmoothingQuality = "high";
   e.parts.forEach((p, i) => {
@@ -186,8 +219,13 @@ export async function render(e: PictureEdit, scale = 1): Promise<HTMLCanvasEleme
     // Never draw a part bigger than it is: the stretch happens once, on the result.
     const s = Math.min(1, r.scale * scale);
     const base = basePicture(p, e.blurs, s);
-    c.drawImage(base, k.x * s, k.y * s, k.w * s, k.h * s, Math.round(r.x * scale), Math.round(r.y * scale), Math.ceil(r.w * scale), Math.ceil(r.h * scale));
+    c.drawImage(base, k.x * s, k.y * s, k.w * s, k.h * s, Math.round(r.x * scale), top + Math.round(r.y * scale), Math.ceil(r.w * scale), Math.ceil(r.h * scale));
   });
+  if (bar || e.stickers.length || e.texts.some((t) => t.text.trim())) {
+    c.setTransform(scale, 0, 0, scale, 0, 0);
+    drawOn(c, l.w, l.h, e.bar, e.texts, e.stickers);
+    c.setTransform(1, 0, 0, 1, 0, 0);
+  }
   return e.fry > 0 ? fry(out, e.fry) : out;
 }
 
