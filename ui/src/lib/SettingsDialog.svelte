@@ -14,6 +14,18 @@
   let watches = $state<WatchFolder[]>([]);
   let version = $state("");
   let autostart = $state(false);
+  let vision = $derived(store.vision);
+  let visionBusy = $state(false);
+  async function setVision(on: boolean) {
+    visionBusy = true;
+    try {
+      store.vision = on ? await api.visionEnable() : await api.visionDisable();
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      visionBusy = false;
+    }
+  }
   let root = $derived(store.info?.root ?? "");
 
   /** Library folders by full path, for "put new memes in". */
@@ -153,6 +165,34 @@
         </div>
       </section>
 
+      {#if vision?.available}
+        <section>
+          <div class="eyebrow">Picture search</div>
+          <p class="muted small">Find memes by what they show (“cat on a skateboard”), even with nothing written on them, and get <b>More like this</b> in the right-click menu. It runs on this PC: nothing is sent anywhere.</p>
+          {#if !vision.on}
+            <div class="row">
+              <span>Off <span class="faint">({vision.installed ? "ready to use" : `needs a one-time download of ${vision.size_mb} MB`})</span></span>
+              <button class="primary" disabled={visionBusy} onclick={() => setVision(true)}>{vision.installed ? "Switch on" : `Download and switch on`}</button>
+            </div>
+          {:else}
+            <div class="row">
+              {#if vision.downloading != null}
+                <span class="grow">Downloading… {Math.round(vision.downloading * 100)}%<span class="meter"><i style:width="{vision.downloading * 100}%"></i></span></span>
+              {:else if !vision.installed}
+                <span class="grow warn">{vision.error ?? "The download didn't finish."}</span>
+                <button disabled={visionBusy} onclick={() => setVision(true)}>Try again</button>
+              {:else if vision.known < vision.total}
+                <span class="grow">Looking at your memes… {vision.known.toLocaleString()} of {vision.total.toLocaleString()}<span class="meter"><i style:width="{(vision.known / Math.max(1, vision.total)) * 100}%"></i></span></span>
+              {:else}
+                <span>On <span class="faint">({vision.total.toLocaleString()} memes known; new ones are added by themselves)</span></span>
+              {/if}
+              <button disabled={visionBusy} onclick={() => setVision(false)} title="Switch it off and delete the downloaded model. What it learned about your memes is kept.">Switch off</button>
+            </div>
+            {#if vision.error && vision.installed}<p class="warn small">{vision.error}</p>{/if}
+          {/if}
+        </section>
+      {/if}
+
       <section>
         <div class="eyebrow">Watch folders</div>
         <p class="muted small">Memes saved into these folders (your Downloads, a screenshot folder…) are added by themselves. Only new files; the originals stay where they are.</p>
@@ -235,6 +275,27 @@
   .small {
     font-size: 12px;
     margin: 0 0 8px;
+  }
+  .grow {
+    flex: 1;
+    min-width: 0;
+  }
+  .warn {
+    color: var(--warn);
+  }
+  .meter {
+    display: block;
+    height: 4px;
+    margin-top: 6px;
+    border-radius: 2px;
+    background: var(--surface-3);
+    overflow: hidden;
+  }
+  .meter i {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.3s;
   }
   .watch {
     display: flex;

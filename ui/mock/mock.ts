@@ -67,6 +67,18 @@ items.push(
   { ...mk(8, "audio", "vine-boom.mp3", 2, ["boom"], null, []), width: null, height: null, duration_ms: 1600, thumb_path: A + "vine-boom.jpg", size: 10_028, on_discord: true },
   { ...mk(9, "audio", "bruh.mp3", null, [], null, []), width: null, height: null, duration_ms: 900, thumb_path: A + "bruh.jpg", size: 5_868 },
 );
+/** Picture search (Settings › Picture search): off until switched on, like a new install. */
+const vision = { available: true, installed: false, on: false, downloading: null as number | null, error: null as string | null, known: 0, total: 0, size_mb: 154 };
+function learnPictures() {
+  vision.total = items.filter((i) => i.kind !== "text" && i.kind !== "audio").length;
+  const step = () => {
+    if (!vision.on || vision.known >= vision.total) return;
+    vision.known = Math.min(vision.total, vision.known + 2);
+    emit("vision-changed", { ...vision });
+    setTimeout(step, 300);
+  };
+  setTimeout(step, 300);
+}
 /** Templates, newest first, and the layouts the meme maker kept for them. */
 let templates: number[] = [];
 const templateLayouts = new Map<number, string>();
@@ -188,8 +200,48 @@ mockIPC(
         if (/is:trash/.test(r.query)) list.sort((a, b) => trashed.get(b.id)! - trashed.get(a.id)!);
         if (r.sort === "most_used") list.sort((a, b) => (useCount.get(b.id) ?? 0) - (useCount.get(a.id) ?? 0));
         if (r.sort === "random") list = [...list].sort((a, b) => ((a.id * 7919 + (r.seed ?? 0)) % 101) - ((b.id * 7919 + (r.seed ?? 0)) % 101));
-        return { items: list.slice(r.offset, r.offset + r.limit), total: list.length, fuzzy };
+        // Picture search in the mock: "what it shows" is the file's name, and memes of the
+        // same kind "look alike".
+        const shows = (w: string) => items.filter((i) => i.kind !== "text" && i.kind !== "audio" && !trashed.has(i.id) && i.source_name.toLowerCase().includes(w));
+        const plain = r.query.split(/\s+/).filter((w: string) => w && !w.includes(":") && !w.startsWith("-")).map((w: string) => w.toLowerCase());
+        const ready = vision.on && vision.installed;
+        if (r.like != null && ready) {
+          const src = items.find((i) => i.id === r.like);
+          list = items.filter((i) => i.id !== r.like && i.kind === src?.kind && !trashed.has(i.id));
+          return { items: list.slice(r.offset, r.offset + r.limit), total: list.length, fuzzy: false, look: true };
+        }
+        if (ready && plain.length && (r.look || (!list.length && !fuzzy))) {
+          const seen = plain.flatMap((w: string) => shows(w.slice(0, 3)));
+          const found = [...new Set(seen)];
+          if (r.look || found.length) return { items: found.slice(r.offset, r.offset + r.limit), total: found.length, fuzzy: false, look: true };
+        }
+        return { items: list.slice(r.offset, r.offset + r.limit), total: list.length, fuzzy, look: false };
       }
+      case "vision_status":
+        return { ...vision };
+      case "vision_enable": {
+        vision.on = true;
+        vision.error = null;
+        if (!vision.installed) {
+          vision.downloading = 0;
+          const step = () => {
+            if (!vision.on) return;
+            vision.downloading = Math.min(1, (vision.downloading ?? 0) + 0.2);
+            if (vision.downloading >= 1) {
+              vision.downloading = null;
+              vision.installed = true;
+              learnPictures();
+            } else setTimeout(step, 350);
+            emit("vision-changed", { ...vision });
+          };
+          setTimeout(step, 350);
+        } else learnPictures();
+        return { ...vision };
+      }
+      case "vision_disable":
+        Object.assign(vision, { on: false, installed: false, downloading: null, error: null });
+        emit("vision-changed", { ...vision });
+        return { ...vision };
       case "get_item": {
         const it = items.find((i) => i.id === args.id)!;
         return {

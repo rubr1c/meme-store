@@ -16,6 +16,7 @@ meme-media.workspace = true
 meme-ocr.workspace = true
 meme-discord.workspace = true
 meme-fetch.workspace = true
+meme-vision.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 base64 = "0.22"

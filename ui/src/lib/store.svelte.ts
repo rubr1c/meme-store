@@ -1,6 +1,7 @@
 import { SvelteSet } from "svelte/reactivity";
 import {
   api,
+  displayName,
   formatBytes,
   type Folder,
   type ImportProgress,
@@ -53,6 +54,15 @@ class AppStore {
   loading = $state(false);
   /** Nothing matched exactly: these are close matches (OCR read a letter or two differently). */
   fuzzy = $state(false);
+  /** Picture search (finding memes by what they show): its state, null until asked. */
+  vision = $state<import("./api").VisionStatus | null>(null);
+  visionReady = $derived(!!this.vision && this.vision.available && this.vision.installed && this.vision.on);
+  /** Search by what the pictures show instead of by words. */
+  look = $state(false);
+  /** "More like this": only memes that look like this one are shown. */
+  like = $state<{ id: number; name: string } | null>(null);
+  /** What is listed was found by look (asked for, or because no words matched). */
+  byLook = $state(false);
   /** Shuffle for "Random": kept while scrolling, so pages neither repeat nor skip memes. */
   seed = $state(Math.floor(Math.random() * 2 ** 31));
   /** The grid is scrolled away from the top (background changes then wait behind a button). */
@@ -179,6 +189,7 @@ class AppStore {
       this.items = res.items;
       this.total = res.total;
       this.fuzzy = res.fuzzy;
+      this.byLook = !!res.look;
       this.pendingNew = 0;
       this.pendingChange = false;
       this.#reindex();
@@ -208,7 +219,7 @@ class AppStore {
   }
 
   #request() {
-    return { query: this.effectiveQuery, folder_id: this.folderId, sort: this.sort, seed: this.seed };
+    return { query: this.effectiveQuery, folder_id: this.folderId, sort: this.sort, seed: this.seed, look: this.look && this.visionReady, like: this.like?.id ?? null };
   }
   /** What the grid is showing (view, folder, search, sort), for things that go through it. */
   currentRequest() {
@@ -365,7 +376,23 @@ class AppStore {
     return KINDS.find((k) => k.id != null && k.id === this.kind)?.label ?? "";
   }
 
+  /** Show the memes that look like this one. */
+  moreLike(it: ItemSummary) {
+    this.like = { id: it.id, name: displayName(it) };
+    this.view = "all";
+    this.folderId = null;
+    this.kind = null;
+    this.query = "";
+    this.viewerId = null;
+    this.search();
+  }
+  setLook(on: boolean) {
+    this.look = on;
+    this.search();
+  }
+
   setView(v: View) {
+    this.like = null;
     this.view = v;
     this.folderId = null;
     this.kind = null;
@@ -373,6 +400,7 @@ class AppStore {
   }
 
   setFolder(id: number | null) {
+    this.like = null;
     this.folderId = id;
     this.view = "all";
     this.kind = null;

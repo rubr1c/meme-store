@@ -25,9 +25,52 @@ pub async fn library_info(state: State<'_, AppState>) -> CmdResult<LibraryInfo> 
     })
 }
 
+/// The memes that show what the words say and pass the request's filters (picture search).
+async fn by_look(state: &AppState, req: &SearchRequest, words: String, sure: bool) -> CmdResult<SearchResult> {
+    let v = state.vision.clone();
+    let ranked = tokio::task::spawn_blocking(move || v.by_words(&words, sure)).await.map_err(|e| CmdError(e.to_string()))??;
+    Ok(state.lib.search_ranked(req, &ranked)?)
+}
+
 #[tauri::command]
 pub async fn search(state: State<'_, AppState>, req: SearchRequest) -> CmdResult<SearchResult> {
-    Ok(state.lib.search(&req)?)
+    let vision = state.vision.clone();
+    // "More like this": the memes that look like one meme.
+    if let Some(id) = req.like {
+        let hash = state.lib.hash_of(id)?.ok_or_else(|| anyhow::anyhow!("this meme has no picture"))?;
+        let ranked = tokio::task::spawn_blocking(move || vision.like(&hash)).await.map_err(|e| CmdError(e.to_string()))??;
+        return Ok(state.lib.search_ranked(&req, &ranked)?);
+    }
+    let words = meme_core::search::plain_words(&req.query);
+    if req.look && !words.is_empty() && vision.ready() {
+        return by_look(&state, &req, words, false).await;
+    }
+    let mut found = state.lib.search(&req)?;
+    // The quick picker: after the memes with those words, the ones that show them.
+    let wanted = req.limit.unwrap_or(200).max(1) as usize;
+    if req.fill && found.total > 0 && found.items.len() < wanted && req.offset == 0 && !words.is_empty() && vision.ready() {
+        if let Ok(more) = by_look(&state, &req, words, true).await {
+            for i in more.items {
+                if found.items.len() >= wanted {
+                    break;
+                }
+                if !found.items.iter().any(|f| f.id == i.id) {
+                    found.items.push(i);
+                    found.total += 1;
+                }
+            }
+        }
+        return Ok(found);
+    }
+    // No meme has those words on it: show the ones that look like it instead.
+    if found.total == 0 && req.offset == 0 && !words.is_empty() && vision.ready() {
+        match by_look(&state, &req, words, true).await {
+            Ok(r) if r.total > 0 => return Ok(r),
+            Ok(_) => {}
+            Err(e) => tracing::warn!("picture search: {}", e.0),
+        }
+    }
+    Ok(found)
 }
 
 #[tauri::command]

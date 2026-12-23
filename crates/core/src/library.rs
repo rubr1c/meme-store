@@ -52,6 +52,8 @@ pub struct SearchResult {
     /// Nothing matched exactly, so these are close matches (words read a bit differently,
     /// e.g. `C0DE` for `code`).
     pub fuzzy: bool,
+    /// These were found by what the pictures show, not by words.
+    pub look: bool,
 }
 
 /// At most this many close matches are listed.
@@ -290,7 +292,7 @@ impl Library {
                 return Ok(r);
             }
         }
-        Ok(SearchResult { items, total, fuzzy: false })
+        Ok(SearchResult { items, total, fuzzy: false, look: false })
     }
 
     /// When nothing matches exactly: memes whose text contains every typed word give or take
@@ -342,7 +344,57 @@ impl Library {
         let total = hits.len() as i64;
         let page: Vec<i64> = hits.iter().skip(req.offset.max(0) as usize).take(limit as usize).map(|(_, id)| *id).collect();
         let items = self.summaries_with(conn, &page)?;
-        Ok(Some(SearchResult { items, total, fuzzy: true }))
+        Ok(Some(SearchResult { items, total, fuzzy: true, look: false }))
+    }
+
+    /// The memes among `ranked` (content hashes, best first) that pass the query's filters
+    /// (`type:`, `is:`, the folder…), in that order. The query's plain words are left out:
+    /// the ranking stands in for them (picture search).
+    pub fn search_ranked(&self, req: &SearchRequest, ranked: &[String]) -> Result<SearchResult> {
+        let terms: Vec<search::Term> =
+            search::parse(&req.query).into_iter().filter(|t| !matches!(t, search::Term::Text { negate: false, .. })).collect();
+        let built = search::build_terms(&terms, req);
+        let limit = req.limit.unwrap_or(200).clamp(1, 5000) as usize;
+        let conn = self.read();
+        let sql = format!(
+            "SELECT {SUMMARY_COLS} FROM items i JOIN items_fts ON items_fts.rowid = i.id
+             WHERE {} AND i.hash IN (SELECT value FROM json_each(?))",
+            built.where_sql
+        );
+        let mut params = built.params.clone();
+        params.push(rusqlite::types::Value::Text(serde_json::to_string(ranked)?));
+        let place: std::collections::HashMap<&str, usize> = ranked.iter().enumerate().map(|(i, h)| (h.as_str(), i)).collect();
+        let mut stmt = conn.prepare(&sql)?;
+        let mut found = stmt
+            .query_map(params_from_iter(params.iter()), |r| {
+                let hash: Option<String> = r.get(2)?;
+                Ok((hash.and_then(|h| place.get(h.as_str()).copied()).unwrap_or(usize::MAX), self.summary_from_row(r)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        found.sort_by_key(|(at, _)| *at);
+        let total = found.len() as i64;
+        let items = found.into_iter().skip(req.offset.max(0) as usize).take(limit).map(|(_, i)| i).collect();
+        Ok(SearchResult { items, total, fuzzy: false, look: true })
+    }
+
+    /// Every meme with a picture to look at: (content hash, the thumbnail's file, in the trash).
+    pub fn pictures(&self) -> Result<Vec<(String, PathBuf, bool)>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare(
+            "SELECT hash, deleted_at IS NOT NULL FROM items
+             WHERE hash IS NOT NULL AND has_thumb = 1 AND kind IN ('image', 'gif', 'video') ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let hash: String = r.get(0)?;
+            let thumb = self.storage.thumb_path(&hash);
+            Ok((hash, thumb, r.get(1)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// A meme's content hash (text memes have none).
+    pub fn hash_of(&self, id: i64) -> Result<Option<String>> {
+        Ok(self.read().query_row("SELECT hash FROM items WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten())
     }
 
     /// The start of the text read from each of these memes' pictures (memes without any are
@@ -1332,6 +1384,38 @@ mod tests {
         // A "video" found to hold only sound becomes one.
         lib.set_kind(pic, Kind::Audio).unwrap();
         assert_eq!(q(&lib, "type:sound"), vec![boom.item_id, pic, bruh]);
+    }
+
+    #[test]
+    fn ranked_search_keeps_the_order_and_the_filters() {
+        let (d, lib) = lib();
+        let mut hashes = Vec::new();
+        for name in ["a.png", "b.png", "c.png", "d.png"] {
+            let src = d.path().join(name);
+            std::fs::write(&src, [b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR picture ".as_slice(), name.as_bytes()].concat()).unwrap();
+            let id = lib.add_file(&src, &AddOptions::default()).unwrap().item_id;
+            hashes.push((id, lib.hash_of(id).unwrap().unwrap()));
+        }
+        lib.set_favorite(&[hashes[0].0, hashes[2].0], true).unwrap();
+        lib.trash_items(&[hashes[3].0]).unwrap();
+        // Best first: d, c, a, b (and one the library doesn't have).
+        let ranked: Vec<String> = vec![hashes[3].1.clone(), hashes[2].1.clone(), "missing".into(), hashes[0].1.clone(), hashes[1].1.clone()];
+        let ids = |q: &str| {
+            let req = SearchRequest { query: q.into(), ..Default::default() };
+            let r = lib.search_ranked(&req, &ranked).unwrap();
+            assert!(r.look);
+            r.items.iter().map(|i| i.id).collect::<Vec<_>>()
+        };
+        // The trashed one is left out; the plain words don't narrow anything.
+        assert_eq!(ids("some words"), [hashes[2].0, hashes[0].0, hashes[1].0]);
+        assert_eq!(ids("is:favorite cat"), [hashes[2].0, hashes[0].0]);
+        assert_eq!(ids("is:trash"), [hashes[3].0]);
+        assert_eq!(search::plain_words("is:favorite cat -dog \"on a mat\""), "cat on a mat");
+        // Pages.
+        let req = SearchRequest { offset: 1, limit: Some(1), ..Default::default() };
+        let page = lib.search_ranked(&req, &ranked).unwrap();
+        assert_eq!((page.total, page.items[0].id), (3, hashes[0].0));
+        assert_eq!(lib.pictures().unwrap().len(), 0, "no thumbnails were made here");
     }
 
     #[test]

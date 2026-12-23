@@ -7,6 +7,7 @@ mod mainwin;
 mod gifs;
 mod picker;
 mod tray;
+mod vision;
 mod watch;
 mod state;
 mod templates;
@@ -92,7 +93,11 @@ pub fn run() {
                 Err(e) => tracing::error!("retrying failed uploads: {e:#}"),
             }
 
-            let ocr: Option<Arc<dyn meme_ocr::OcrEngine>> = meme_ocr::default_engine().map(Arc::from);
+            // Looked for on a thread of its own: Windows' text reader puts the thread it is
+            // tried on into multithreaded COM, and a window can't be made on such a thread
+            // afterwards (the main window is made later now, so that crashed the start).
+            let ocr: Option<Arc<dyn meme_ocr::OcrEngine>> =
+                std::thread::spawn(meme_ocr::default_engine).join().ok().flatten().map(Arc::from);
             tracing::info!(engine = ocr.as_ref().map(|e| e.name()).unwrap_or("none"), "OCR");
 
             let ytdlp = meme_fetch::locate_ytdlp();
@@ -113,7 +118,14 @@ pub fn run() {
                 }
             });
 
+            // (`MEME_STORE_CLIP=<folder>`: models that are already downloaded, for test runs.)
+            let models = match std::env::var_os("MEME_STORE_CLIP") {
+                Some(dir) => std::path::PathBuf::from(dir),
+                None => app.path().app_data_dir()?.join("models").join("clip"),
+            };
+            let vision = Arc::new(vision::Vision::new(models, vision::runtime_file(app.handle()), &root, &lib));
             let state = AppState {
+                vision,
                 lib,
                 ffmpeg,
                 ocr,
@@ -130,6 +142,7 @@ pub fn run() {
                 discord::start(app.handle().clone(), &state);
             }
             picker::setup(app.handle(), &state.lib);
+            vision::start(app.handle().clone(), state.vision.clone(), state.lib.clone());
             watch::start(app.handle().clone(), &state);
             // The trash keeps memes for 30 days.
             let (lib2, handle) = (state.lib.clone(), app.handle().clone());
@@ -262,6 +275,9 @@ pub fn run() {
             watch::watch_list,
             watch::watch_add,
             watch::watch_remove,
+            vision::vision_status,
+            vision::vision_enable,
+            vision::vision_disable,
             autostart::autostart_get,
             autostart::autostart_set,
             mainwin::main_busy,

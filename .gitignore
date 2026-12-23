@@ -7,3 +7,6 @@
 
 # Local Claude Code settings
 /.claude/settings.local.json
+
+# Microsoft's onnxruntime.dll, downloaded by src-tauri/build.rs
+/src-tauri/resources/

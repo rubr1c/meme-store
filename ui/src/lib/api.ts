@@ -113,8 +113,37 @@ export interface ImportProgress {
   running: boolean; total: number; done: number; added: number; duplicates: number; skipped: number;
   current: string; errors: string[];
 }
-export interface SearchRequest { query: string; folder_id: number | null; sort: Sort; offset: number; limit: number; seed?: number }
-export interface SearchResult { items: ItemSummary[]; total: number; fuzzy: boolean }
+export interface SearchRequest {
+  query: string;
+  folder_id: number | null;
+  sort: Sort;
+  offset: number;
+  limit: number;
+  seed?: number;
+  /** Search by what the pictures show instead of by their words (picture search). */
+  look?: boolean;
+  /** Memes that look like this one. */
+  like?: number | null;
+  /** When the words find few memes, add the ones that show them (the quick picker). */
+  fill?: boolean;
+}
+/** `look`: found by what the pictures show, not by words. */
+export interface SearchResult { items: ItemSummary[]; total: number; fuzzy: boolean; look?: boolean }
+/** Picture search: finding memes by what they show. */
+export interface VisionStatus {
+  /** This build can do it. */
+  available: boolean;
+  /** The model is downloaded. */
+  installed: boolean;
+  on: boolean;
+  /** 0 to 1 while the model downloads. */
+  downloading: number | null;
+  error: string | null;
+  /** Memes looked at so far / memes with a picture. */
+  known: number;
+  total: number;
+  size_mb: number;
+}
 /** A folder Meme Store watches: new memes saved there are imported into `folder_id`. */
 export interface WatchFolder { path: string; folder_id: number | null; since: number }
 export interface ItemPatch { title?: string; note?: string; text_body?: string; favorite?: boolean }
@@ -298,6 +327,11 @@ export const api = {
   watchAdd: (path: string, folderId: number | null) => invoke<WatchFolder[]>("watch_add", { path, folderId }),
   watchRemove: (path: string) => invoke<WatchFolder[]>("watch_remove", { path }),
   appVersion: () => invoke<string>("app_version"),
+  visionStatus: () => invoke<VisionStatus>("vision_status"),
+  /** Switch picture search on (downloads the model the first time). */
+  visionEnable: () => invoke<VisionStatus>("vision_enable"),
+  /** Switch it off and delete the model. */
+  visionDisable: () => invoke<VisionStatus>("vision_disable"),
   /** Start with Windows (hidden in the tray). */
   autostartGet: () => invoke<boolean>("autostart_get"),
   autostartSet: (on: boolean) => invoke<boolean>("autostart_set", { on }),

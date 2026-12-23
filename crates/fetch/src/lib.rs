@@ -1054,3 +1054,68 @@ mod tests {
         assert_eq!(std::fs::read(&exe).unwrap(), b"not really yt-dlp");
     }
 }
+
+/// Download a big file whose size is known (the picture-search models), into `dst`. What was
+/// already received (`dst` + `.part`) is kept when the line drops, and the next call goes on
+/// from there. `progress` gets the bytes there so far.
+pub async fn download_file(url: &str, dst: &Path, size: u64, mut progress: impl FnMut(u64)) -> Result<(), String> {
+    if tokio::fs::metadata(dst).await.is_ok_and(|m| m.len() == size) {
+        progress(size);
+        return Ok(());
+    }
+    let mut name = dst.as_os_str().to_owned();
+    name.push(".part");
+    let part = PathBuf::from(name);
+    let mut have = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+    if have > size {
+        have = 0;
+    }
+    let http = reqwest::Client::builder().user_agent(USER_AGENT).connect_timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+    if have < size {
+        let mut req = http.get(url);
+        if have > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={have}-"));
+        }
+        let resp = tokio::time::timeout(STALL, req.send())
+            .await
+            .map_err(|_| "no answer for 60 s".to_string())?
+            .map_err(|e| format!("{}", without_url(e)))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status()));
+        }
+        // A server that ignores the range sends the whole file again.
+        let resumed = have > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        if !resumed {
+            have = 0;
+        }
+        let mut file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(resumed)
+            .truncate(!resumed)
+            .open(&part)
+            .await
+            .map_err(|e| format!("saving: {e}"))?;
+        let mut stream = resp.bytes_stream();
+        progress(have);
+        loop {
+            let next = tokio::time::timeout(STALL, stream.next()).await.map_err(|_| "the download stalled: nothing received for 60 s".to_string())?;
+            let Some(chunk) = next else { break };
+            let chunk = chunk.map_err(|e| format!("the download was interrupted: {}", without_url(e)))?;
+            file.write_all(&chunk).await.map_err(|e| format!("saving: {e}"))?;
+            have += chunk.len() as u64;
+            progress(have);
+            if have > size {
+                break;
+            }
+        }
+        file.flush().await.map_err(|e| format!("saving: {e}"))?;
+    }
+    if have != size {
+        if have > size {
+            let _ = tokio::fs::remove_file(&part).await;
+        }
+        return Err(format!("the download is incomplete ({have} of {size} bytes)"));
+    }
+    tokio::fs::rename(&part, dst).await.map_err(|e| format!("saving: {e}"))
+}

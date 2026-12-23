@@ -19,6 +19,8 @@
   // One clicked meme has its actions in the panel on the right; the bar changes for a real pick.
   let choosing = $derived(store.picking || n > 1);
   let scoped = $derived(store.view !== "all" || store.folderId != null || store.kind != null);
+  // Words typed (not only filters like `type:gif`): the search can also go by what pictures show.
+  let hasWords = $derived(store.query.split(/\s+/).some((w) => w && !w.startsWith("-") && !/^[a-z]+:/i.test(w)));
 
   let sorts = $derived<{ id: Sort; label: string }[]>([
     { id: "auto", label: store.query.trim() ? "Best match" : "Default order" },
@@ -55,10 +57,22 @@
           {#if i === crumbs.length - 1}<Icon name="folder" size={13} />{/if}{c.name}
         </button>
       {/each}
+    {:else if store.like}
+      <span class="crumb last like" title={store.like.name}><Icon name="eye" size={13} />Looks like “{store.like.name}”</span>
+      <button class="ghost icon unlike" onclick={() => store.setView("all")} title="Back to all memes" aria-label="Back to all memes"><Icon name="x" size={12} /></button>
     {:else}
       <span class="crumb last">{viewName}</span>
     {/if}
     <span class="faint count">{store.total.toLocaleString()}</span>
+    {#if store.visionReady && hasWords && !store.like}
+      <button class="ghost look" class:on={store.look} aria-pressed={store.look} onclick={() => store.setLook(!store.look)}
+        title={store.look ? "Showing memes whose picture shows this. Click to search the words again." : "Find memes that show this, whatever is written on them"}>
+        <Icon name="eye" size={13} /><span>By look</span>
+      </button>
+    {/if}
+    {#if store.byLook && !store.look && !store.like}
+      <span class="fuzzy" title="No meme has these words, so these are the memes whose picture shows them">No words matched · showing what looks like it</span>
+    {/if}
     {#if store.fuzzy}
       <span class="fuzzy" title="Nothing matched exactly, so these are memes whose text matches give or take a letter (text read from pictures often has small mistakes)">No exact matches · close ones</span>
     {/if}
@@ -136,6 +150,33 @@
 </div>
 
 <style>
+  .like {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 320px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .unlike {
+    width: 22px;
+    height: 22px;
+  }
+  .look {
+    height: 24px;
+    margin-left: 8px;
+    padding: 0 8px;
+    gap: 5px;
+    font-size: 12px;
+    flex: none;
+    border: 1px solid var(--border);
+  }
+  .look.on {
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
+    color: var(--accent-text);
+  }
   .fuzzy {
     font-size: 12px;
     color: var(--warn);
@@ -262,6 +303,9 @@
     color: var(--accent-text);
   }
   @container (max-width: 680px) {
+    .look span {
+      display: none;
+    }
     .kinds {
       display: none;
     }

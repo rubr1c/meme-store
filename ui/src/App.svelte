@@ -127,8 +127,12 @@
     api.discordCopyLimit().then((mb) => (store.discordMb = mb), () => {});
     store.refreshDiscord();
     api.importStatus().then((p) => (store.importProgress = p.running ? p : null));
+    api.visionStatus().then((v) => (store.vision = v), () => {});
 
     const unlisten: Promise<() => void>[] = [
+      listen<import("./lib/api").VisionStatus>("vision-changed", (e) => {
+        store.vision = e.payload;
+      }),
       listen<ImportProgress>("import-progress", (e) => {
         store.importProgress = e.payload;
         if (!e.payload.running) {

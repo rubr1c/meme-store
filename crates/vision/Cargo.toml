@@ -1,0 +1,18 @@
+[package]
+name = "meme-vision"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+image.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+regex = "1"
+# ONNX Runtime is not linked in: the official onnxruntime.dll ships beside the app and is
+# loaded when picture search is first used (api-17: any ONNX Runtime from 1.17 on will do).
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-17"] }
+
+[dev-dependencies]
+tempfile.workspace = true

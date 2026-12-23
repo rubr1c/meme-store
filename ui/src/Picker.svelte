@@ -192,7 +192,7 @@
         pinnedCount = pins.length;
         recentCount = recent.length;
       } else {
-        const r = await api.search({ query: `${q} ${f}`, folder_id: null, sort: "auto", offset: 0, limit: LIMIT });
+        const r = await api.search({ query: `${q} ${f}`, folder_id: null, sort: "auto", offset: 0, limit: LIMIT, fill: true });
         if (my !== seq) return;
         items = r.items;
         pinnedCount = recentCount = 0;

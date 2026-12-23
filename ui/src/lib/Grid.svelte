@@ -201,6 +201,7 @@
     const here = store.folderId;
     const items: MenuItem[] = [
       { label: "Open", icon: "eye", hint: "Enter", disabled: many, action: () => { store.viewerId = it.id; } },
+      ...(store.visionReady && !many && !isText && !isSound ? [{ label: "More like this", icon: "search", action: () => store.moreLike(it) }] : []),
       { separator: true },
       ...(isText
         ? [{ label: "Copy text", icon: "copy", hint: "Ctrl+C", action: () => actions.copyText(it.id) }]
@@ -307,6 +308,12 @@
         {:else if store.view === "trash" && !store.kind && !store.query.trim()}
           <div class="big">The trash is empty</div>
           <p class="muted">Deleted memes wait here for 30 days, so you can restore them.</p>
+        {:else if store.like}
+          <div class="big">Nothing else looks like it</div>
+          <p class="muted">{store.vision && store.vision.known < store.vision.total ? "Meme Store is still looking at your memes: try again in a bit." : "No other meme is close to this one."}</p>
+        {:else if store.look && store.visionReady}
+          <div class="big">No meme shows that</div>
+          <p class="muted">{store.vision && store.vision.known < store.vision.total ? "Meme Store is still looking at your memes: try again in a bit." : "Try other words, or search the words on the memes instead."}</p>
         {:else}
           <div class="big">No memes match</div>
           <p class="muted">Try fewer words, or remove a filter.</p>

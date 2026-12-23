@@ -40,6 +40,29 @@ pub struct SearchRequest {
     /// loads more pages) neither repeats nor skips memes.
     #[serde(default)]
     pub seed: Option<i64>,
+    /// Search by what the pictures show, not by their words (the app does that; the library
+    /// itself only knows words).
+    #[serde(default)]
+    pub look: bool,
+    /// Memes that look like this one ("More like this").
+    #[serde(default)]
+    pub like: Option<i64>,
+    /// When the words find fewer memes than asked for, add the ones that show them (the
+    /// quick picker).
+    #[serde(default)]
+    pub fill: bool,
+}
+
+/// The plain words of a query (no filters, nothing negated), as one line.
+pub fn plain_words(query: &str) -> String {
+    let words: Vec<String> = parse(query)
+        .into_iter()
+        .filter_map(|t| match t {
+            Term::Text { value, negate: false } => Some(value),
+            _ => None,
+        })
+        .collect();
+    words.join(" ")
 }
 
 #[derive(Debug, Clone, PartialEq)]

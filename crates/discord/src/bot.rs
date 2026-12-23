@@ -458,8 +458,37 @@ fn find(lib: &Library, typed: &str, want: usize) -> Vec<ItemSummary> {
         limit: Some(want as i64 * 2 + 10),
         ..Default::default()
     };
+    let can_post = |i: &ItemSummary| i.on_discord || i.kind == Kind::Text;
     let found = lib.search(&req).map(|r| r.items).unwrap_or_default();
-    found.into_iter().filter(|i| i.on_discord || i.kind == Kind::Text).take(want).collect()
+    let mut out: Vec<ItemSummary> = found.into_iter().filter(can_post).take(want).collect();
+    // Not enough by words: add the memes that show what was typed (picture search, if on).
+    let words = meme_core::search::plain_words(query);
+    if out.len() < want && !words.is_empty() {
+        if let Some(look) = PICTURE_SEARCH.get() {
+            let ranked = look(&words);
+            if !ranked.is_empty() {
+                let more = lib.search_ranked(&req, &ranked).map(|r| r.items).unwrap_or_default();
+                for i in more.into_iter().filter(can_post) {
+                    if out.len() >= want {
+                        break;
+                    }
+                    if !out.iter().any(|o| o.id == i.id) {
+                        out.push(i);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Finds memes by what they show: words in, content hashes out (best first).
+pub type PictureSearch = Box<dyn Fn(&str) -> Vec<String> + Send + Sync>;
+static PICTURE_SEARCH: std::sync::OnceLock<PictureSearch> = std::sync::OnceLock::new();
+
+/// Let `/meme` also find memes by what they show (the app sets this once at start).
+pub fn set_picture_search(f: PictureSearch) {
+    let _ = PICTURE_SEARCH.set(f);
 }
 
 /// Up to 25 suggestions for `/meme` (Discord's limit); each one's value is `#<id>`.
