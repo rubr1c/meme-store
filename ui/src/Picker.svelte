@@ -344,7 +344,8 @@
   }
 
   onMount(() => {
-    open();
+    // A window made on the shortcut is shown once its memes are there.
+    open().finally(() => api.pickerReady().catch(() => {}));
     const un = listen("picker-open", () => open());
     const un2 = listen("picker-closed", () => closed());
     return () => {

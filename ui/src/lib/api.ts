@@ -303,6 +303,8 @@ export const api = {
   mergeDuplicates: (keep: number, others: number[]) => invoke<void>("merge_duplicates", { keep, others }),
   pickerShow: () => invoke<void>("picker_show"),
   pickerHide: () => invoke<void>("picker_hide"),
+  /** The picker's page has its memes: a window made on the shortcut can be shown. */
+  pickerReady: () => invoke<void>("picker_ready"),
   pickerSettings: () => invoke<{ hotkey: string; autopaste: boolean }>("picker_settings"),
   pickerSetHotkey: (hotkey: string) => invoke<string>("picker_set_hotkey", { hotkey }),
   pickerSetAutopaste: (on: boolean) => invoke<void>("picker_set_autopaste", { on }),

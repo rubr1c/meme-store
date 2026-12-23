@@ -6,6 +6,7 @@ use crate::state::{AppState, CmdError, CmdResult};
 use meme_core::models::Kind;
 use meme_discord::sync::{self, LinkResult};
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -28,11 +29,29 @@ pub struct PickerSettings {
     autopaste: bool,
 }
 
-/// Create the (hidden) picker window and register the hotkey. Called once at startup.
-pub fn setup(app: &AppHandle, lib: &meme_core::Library) {
-    if let Err(e) = create_window(app) {
-        tracing::error!("creating the picker window: {e:#}");
-        return;
+/// Unused this long, the hidden picker's window is freed. With the main window freed too
+/// (see `mainwin`), nothing of the web engine is left running in the tray: that is most of the
+/// app's memory. The next press of the shortcut makes a new window, which takes a moment longer
+/// than showing a hidden one (0.4 s measured), so this only happens after five quiet minutes.
+fn free_after() -> Duration {
+    // (`MEME_STORE_PICKER_IDLE=<seconds>` for test runs.)
+    let secs = std::env::var("MEME_STORE_PICKER_IDLE").ok().and_then(|s| s.parse().ok()).unwrap_or(5 * 60);
+    Duration::from_secs(secs)
+}
+
+/// Bumped on every show and hide, so an old "free it later" knows it is out of date.
+static TURN: AtomicU64 = AtomicU64::new(0);
+/// A new window is loading its page: it is shown as soon as the page says it is ready.
+static WAITING: AtomicBool = AtomicBool::new(false);
+
+/// Register the hotkey and, unless the app starts hidden with Windows, make the (hidden)
+/// picker window so that the first press shows it at once. Called once at startup.
+pub fn setup(app: &AppHandle, lib: &meme_core::Library, ready_now: bool) {
+    if ready_now {
+        match create_window(app) {
+            Ok(_) => rest_later(app),
+            Err(e) => tracing::error!("creating the picker window: {e:#}"),
+        }
     }
     let hotkey = lib.get_setting(KEY_HOTKEY).ok().flatten().unwrap_or_else(|| DEFAULT_HOTKEY.to_string());
     if let Err(e) = register(app, &hotkey) {
@@ -56,11 +75,34 @@ fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let w = win.clone();
     win.on_window_event(move |e| {
         if let WindowEvent::Focused(false) = e {
-            let _ = w.hide();
-            let _ = w.emit_to(LABEL, "picker-closed", ());
+            if w.is_visible().unwrap_or(false) {
+                let _ = w.hide();
+                let _ = w.emit_to(LABEL, "picker-closed", ());
+                rest_later(w.app_handle());
+            }
         }
     });
     Ok(win)
+}
+
+/// The picker was hidden: free its window if it is not used again for a long time.
+fn rest_later(app: &AppHandle) {
+    let turn = TURN.fetch_add(1, SeqCst) + 1;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(free_after()).await;
+        if TURN.load(SeqCst) != turn || WAITING.load(SeqCst) {
+            return;
+        }
+        if let Some(win) = app.get_webview_window(LABEL) {
+            if !win.is_visible().unwrap_or(true) {
+                tracing::debug!("freeing the unused picker window");
+                if let Err(e) = win.destroy() {
+                    tracing::warn!("freeing the picker window: {e}");
+                }
+            }
+        }
+    });
 }
 
 fn register(app: &AppHandle, hotkey: &str) -> Result<(), String> {
@@ -75,16 +117,62 @@ fn register(app: &AppHandle, hotkey: &str) -> Result<(), String> {
 
 /// Open the picker on the screen the mouse is on, or close it if it is already in front.
 pub fn toggle(app: &AppHandle) {
-    let Some(win) = app.get_webview_window(LABEL) else { return };
-    if win.is_visible().unwrap_or(false) && win.is_focused().unwrap_or(false) {
-        let _ = win.hide();
-        return;
+    let existing = app.get_webview_window(LABEL);
+    if let Some(win) = &existing {
+        if win.is_visible().unwrap_or(false) && win.is_focused().unwrap_or(false) {
+            let _ = win.hide();
+            rest_later(app);
+            return;
+        }
     }
+    // The window to paste into afterwards: the one in front now, before the picker is.
     #[cfg(windows)]
     {
         let fg = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
         PREVIOUS.store(fg as isize, std::sync::atomic::Ordering::Relaxed);
     }
+    TURN.fetch_add(1, SeqCst);
+    match existing {
+        Some(win) => present(app, &win, true),
+        // Freed, or never made (started hidden): make it, and show it when its page is ready
+        // (or after two seconds whatever happens, so the shortcut never does nothing).
+        None => {
+            if WAITING.swap(true, SeqCst) {
+                return;
+            }
+            tracing::debug!("making the picker window");
+            if let Err(e) = create_window(app) {
+                WAITING.store(false, SeqCst);
+                return tracing::error!("creating the picker window: {e:#}");
+            }
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                show_when_ready(&app);
+            });
+        }
+    }
+}
+
+/// The new window's page is ready (or took too long): show it, once.
+fn show_when_ready(app: &AppHandle) {
+    if WAITING.swap(false, SeqCst) {
+        tracing::debug!("the picker window is ready");
+        if let Some(win) = app.get_webview_window(LABEL) {
+            // Its page has only just loaded the memes: no need to tell it to again.
+            present(app, &win, false);
+        }
+    }
+}
+
+/// The picker's page has loaded its memes.
+#[tauri::command]
+pub fn picker_ready(app: AppHandle) {
+    show_when_ready(&app);
+}
+
+/// Put the picker on the screen the mouse is on, in front, with the keyboard.
+fn present(app: &AppHandle, win: &WebviewWindow, announce: bool) {
     if let (Ok(cursor), Ok(size)) = (app.cursor_position(), win.outer_size()) {
         if let Ok(Some(m)) = app.monitor_from_point(cursor.x, cursor.y) {
             let (mp, ms) = (m.position(), m.size());
@@ -96,11 +184,14 @@ pub fn toggle(app: &AppHandle) {
     let _ = win.show();
     let _ = win.unminimize();
     let _ = win.set_focus();
-    let _ = app.emit_to(LABEL, "picker-open", ());
+    if announce {
+        let _ = app.emit_to(LABEL, "picker-open", ());
+    }
 }
 
+// (async: a window can't be made from a command that runs on the main thread, it never returns.)
 #[tauri::command]
-pub fn picker_show(app: AppHandle) {
+pub async fn picker_show(app: AppHandle) {
     toggle(&app);
 }
 
@@ -108,6 +199,7 @@ pub fn picker_show(app: AppHandle) {
 pub fn picker_hide(app: AppHandle) {
     if let Some(w) = app.get_webview_window(LABEL) {
         let _ = w.hide();
+        rest_later(&app);
     }
 }
 

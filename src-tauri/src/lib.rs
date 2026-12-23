@@ -141,7 +141,8 @@ pub fn run() {
             if test_root().is_none() {
                 discord::start(app.handle().clone(), &state);
             }
-            picker::setup(app.handle(), &state.lib);
+            let hidden = std::env::args().any(|a| a == autostart::HIDDEN);
+            picker::setup(app.handle(), &state.lib, !hidden);
             vision::start(app.handle().clone(), state.vision.clone(), state.lib.clone());
             watch::start(app.handle().clone(), &state);
             // The trash keeps memes for 30 days.
@@ -166,7 +167,7 @@ pub fn run() {
             app.manage(state);
             autostart::keep_current();
             // Started by Windows at sign-in: stay in the tray until asked for.
-            if !std::env::args().any(|a| a == autostart::HIDDEN) {
+            if !hidden {
                 mainwin::show(app.handle());
             }
             Ok(())
@@ -252,6 +253,7 @@ pub fn run() {
             discord::discord_refetch_missing,
             picker::picker_show,
             picker::picker_hide,
+            picker::picker_ready,
             picker::picker_settings,
             picker::picker_set_hotkey,
             picker::picker_set_autopaste,
@@ -281,6 +283,7 @@ pub fn run() {
             autostart::autostart_get,
             autostart::autostart_set,
             mainwin::main_busy,
+            mainwin::main_show,
         ])
         .build(tauri::generate_context!())
         .expect("error while running Meme Store")

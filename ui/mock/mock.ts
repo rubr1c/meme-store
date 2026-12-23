@@ -484,6 +484,8 @@ mockIPC(
         usedAt.set(args.id, Date.now());
         return null;
       case "picker_show":
+      case "picker_ready":
+      case "main_show":
       case "picker_hide":
         return null;
       case "copy_discord_links":

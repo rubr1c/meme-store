@@ -122,6 +122,13 @@ pub fn hide(app: &AppHandle) {
     });
 }
 
+/// Open the main window (from the picker).
+// (async: a window can't be made from a command that runs on the main thread.)
+#[tauri::command]
+pub async fn main_show(app: AppHandle) {
+    show(&app);
+}
+
 /// The page says whether something unsaved is open (an editor): the window is then kept.
 #[tauri::command]
 pub fn main_busy(busy: bool) {
